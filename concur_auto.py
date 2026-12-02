@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-02 할인 금액·사용내역 다시"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-02 카드 경비에 넣기·개인 경비"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -326,6 +326,9 @@ def default_settings():
         "분류_우선순위": ["식대", "마일리지", "숙박", "카페", "주차", "톨게이트"],   # 사용자가 쓰는 순서(2026-11-16)
         "_영수증_판별_설명": "폴더에 일반 사진이 섞여 있어도 됩니다. 금액이 보이고 아래 글자·OCR 날짜·분류 키워드 중 하나가 있으면 영수증으로 봅니다. 아니면 영수증 목록 맨 아래에 '사용 X'로 넣습니다.",
         "영수증_판별_단어": ["합계", "결제", "승인", "카드", "영수증", "금액", "부가세", "사업자", "매출", "가맹점", "거래", "주차"],
+        "_개인_경비_설명": "영수증이 없는 카드 경비 중 Expense Type이 '개인_경비_유형'에 있는 것(예: Other, 온라인 결제)은 Business Purpose에 '개인_경비_Business_Purpose'를 넣고 Personal Expense에 체크해 저장합니다(사용자 설명 2026-12-02). 끄려면 '개인_경비_유형'을 []로 바꾸세요.",
+        "개인_경비_유형": ["Other"],
+        "개인_경비_Business_Purpose": "Other",
         "_Comment_WO_설명": "영수증에 적은 서비스 오더 번호(WO-숫자 8자리)를 읽어 Concur Comment 맨 뒤에 넣습니다. 처음 읽을 때 못 찾으면 작은 글자를 크게 다시 읽어 봅니다. 넣지 않으려면 false로 바꾸세요.",
         "Comment_WO_번호_넣기": True,
         "_병원_엑셀_설명": "병원 정보 엑셀(MR System Information 탭)을 고르면 실행할 때마다 새 병원을 병원목록.csv에 더합니다. 영문 이름은 한글을 자동으로 바꾼 것이라 확인이 필요합니다. 열을 비워 두면 병원 이름처럼 보이는 열을 자동으로 고르고, 열 제목(예: 병원명)이나 열 문자(예: C)를 적어도 됩니다.",
@@ -4458,13 +4461,9 @@ JS_MARK_ADD_CONFIRM = r"""
 """.replace("ON_TOP_STRICT", "const onTopStrict = " + JS_ON_TOP_STRICT.strip() + ";")
 
 
-JS_MARK_ROW = r"""
-({sel, date, amount}) => {
-  // 리포트 경비 목록에서 날짜(MM/DD/YYYY)와 금액이 같은 줄의 체크박스에 표시합니다(저장한 새 경비를 다시 열 때).
-  document.querySelectorAll('[data-concur-auto-row]').forEach(e => e.removeAttribute('data-concur-auto-row'));
-  let root = document;
-  try { root = document.querySelector(sel || '.entries-list') || document; } catch (e) {}
-  for (const cb of root.querySelectorAll('input[type="checkbox"]')) {
+# 리포트 경비 목록의 줄마다: 글자, 영수증 사진(작은 아이콘이 아닌 그림)이 붙었는지, 'Out of Pocket'(직접 만든 경비)인지
+ROW_HELPERS_JS = r"""
+  const rowOf = cb => {
     let row = cb.closest('[role="row"], tr, .sapcnqr-data-grid-list__row');
     if (!row) {
       let c = cb.parentElement;
@@ -4473,10 +4472,75 @@ JS_MARK_ROW = r"""
         row = c;
       }
     }
+    return row;
+  };
+  const hasReceipt = row => Array.from(row.querySelectorAll('img')).some(im => {
+    const r = im.getBoundingClientRect();
+    return Math.max(r.width, r.height, im.width || 0, im.height || 0) >= 24;
+  });
+  const pocket = text => /out\s*of\s*pocket|개인\s*지출|현금/i.test(text);
+"""
+
+JS_READ_ROW_INFO = r"""
+(sel) => {""" + ROW_HELPERS_JS + r"""
+  let root = document;
+  try { root = document.querySelector(sel || '.entries-list') || document; } catch (e) {}
+  const seen = new Set(), out = [];
+  for (const cb of root.querySelectorAll('input[type="checkbox"]')) {
+    const row = rowOf(cb);
+    if (!row || seen.has(row)) continue;
+    seen.add(row);
+    const text = (row.innerText || row.textContent || '').replace(/\s+/g, ' ');
+    out.push({texts: Array.from(row.querySelectorAll('*')).filter(e => e.children.length === 0)
+                .map(e => (e.textContent || '').trim()).filter(t => t),
+              receipt: hasReceipt(row), pocket: pocket(text)});
+  }
+  return out;
+}
+"""
+
+JS_MARK_ROW = r"""
+({sel, date, amount, prefer}) => {
+  // 리포트 경비 목록에서 날짜(MM/DD/YYYY)와 금액이 같은 줄의 체크박스에 표시합니다.
+  // prefer='card': 같은 줄이 여럿이면 영수증이 아직 없는 카드 경비 줄(Out of Pocket이 아닌 줄)을 먼저(2026-12-02)""" + ROW_HELPERS_JS + r"""
+  document.querySelectorAll('[data-concur-auto-row]').forEach(e => e.removeAttribute('data-concur-auto-row'));
+  let root = document;
+  try { root = document.querySelector(sel || '.entries-list') || document; } catch (e) {}
+  const found = [];
+  for (const cb of root.querySelectorAll('input[type="checkbox"]')) {
+    const row = rowOf(cb);
     if (!row) continue;
     const text = (row.innerText || row.textContent || '').replace(/\s+/g, ' ');
     if (text.includes(date) && text.replace(/,/g, '').includes(amount)) {
-      cb.setAttribute('data-concur-auto-row', '1');
+      if (prefer !== 'card') { cb.setAttribute('data-concur-auto-row', '1'); return true; }
+      found.push([cb, (hasReceipt(row) ? 2 : 0) + (pocket(text) ? 1 : 0)]);
+    }
+  }
+  if (!found.length) return false;
+  found.sort((a, b) => a[1] - b[1]);
+  found[0][0].setAttribute('data-concur-auto-row', '1');
+  return true;
+}
+"""
+
+JS_MARK_NEXT_ARROW = r"""
+() => {
+  // 경비 화면 위의 '4 of 12' 오른쪽 화살표(다음 경비로 저장하지 않고 넘어가기)에 표시합니다.
+  document.querySelectorAll('[data-concur-auto-next]').forEach(e => e.removeAttribute('data-concur-auto-next'));
+  const re = /^\s*\d+\s*(?:\/|of)\s*\d+\s*(?:개)?\s*$/;
+  const prog = Array.from(document.querySelectorAll('body *'))
+    .find(e => e.children.length === 0 && re.test(e.textContent || '') && (e.offsetWidth || e.offsetHeight));
+  if (!prog) return false;
+  const pr = prog.getBoundingClientRect(), mid = (pr.top + pr.bottom) / 2;
+  let box = prog.parentElement;
+  for (let up = 0; up < 5 && box; up++, box = box.parentElement) {
+    const cands = Array.from(box.querySelectorAll('button, a, [role=button]'))
+      .filter(b => (b.offsetWidth || b.offsetHeight) && !b.disabled && b.getAttribute('aria-disabled') !== 'true')
+      .map(b => [b, b.getBoundingClientRect()])
+      .filter(([b, r]) => r.left >= pr.right - 2 && Math.abs((r.top + r.bottom) / 2 - mid) < 30);
+    if (cands.length) {
+      cands.sort((a, b) => a[1].left - b[1].left);
+      cands[0][0].setAttribute('data-concur-auto-next', '1');
       return true;
     }
   }
@@ -6271,6 +6335,10 @@ class ConcurBot:
                 break
             if not self.fix_invalid_fields(invalid, checks):   # '계속하기 전에 … 넣으라'는 오류 창 → 다시 넣고 다시 누름
                 checks.append(f"필수 칸 직접 넣기({', '.join(invalid)})")
+                # 저장이 안 되는 경비에 머물면 뒤 경비를 하나도 못 넣음 → 저장하지 않고 다음 경비로(2026-12-02)
+                if i < total and not self.skip_to_next(i):
+                    raise RuntimeError("저장하지 못해 다음 경비로도 넘어가지 못했습니다")
+                checks.append("저장 못 함(Concur에서 직접 넣고 저장하기)")
                 return
             press()
         if box is None:
@@ -6286,6 +6354,31 @@ class ConcurBot:
                 checks.append("필수 정보 확인(저장해도 빠졌다고 함)")
             self.log("   아직 빠진 정보가 있다고 해서 [No]를 누르고 넘어갑니다. Concur에서 확인해 주세요.")
             self.answer_dialog(box, "아니요")
+
+    def skip_to_next(self, i: int) -> bool:
+        """저장하지 않고 '4 of 12' 오른쪽 화살표로 다음 경비로 넘어갑니다('저장 안 한 내용' 창이 뜨면 나가기). → 넘어갔으면 True"""
+        page = self.page
+        try:
+            if not page.evaluate(JS_MARK_NEXT_ARROW):
+                self.log("   다음 경비 화살표를 찾지 못했습니다.")
+                return False
+            page.locator("[data-concur-auto-next]").first.click(timeout=5000)
+        except Exception as e:
+            self.log(f"   다음 경비 화살표를 누르지 못했습니다: {str(e).splitlines()[0][:80]}")
+            return False
+        deadline = time.time() + 12
+        while time.time() < deadline:
+            try:
+                leave = self._first_shown([page.get_by_role("button", name=self._re("저장 안 하고 나가기"))])
+                if leave is not None:
+                    leave.click(timeout=3000)
+                if self.progress()[0] != i:
+                    self.log("   저장하지 못한 경비는 그대로 두고 다음 경비로 넘어갑니다(Concur에서 직접 넣어 주세요).")
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.5)
+        return False
 
     # ---------- 경비 하나 입력 ----------
     def fill_expense(self, rec, upload, checks: list) -> list:
@@ -6339,6 +6432,21 @@ class ConcurBot:
                 done.append(f"Expense Type={new_type}")
                 changed_type = True
 
+        # 영수증이 없는 카드 경비 중 Expense Type이 Other 등이면 개인 경비(사용자 설명 2026-12-02: Business Purpose 'Other',
+        # 아래로 내려 Personal Expense 체크 → 저장)
+        personal = (rec is None and trigger is not None
+                    and value in (self.cfg.get("개인_경비_유형") or []))
+        if personal:
+            purpose = str(self.cfg.get("개인_경비_Business_Purpose") or "Other")
+            texts = dict(texts)
+            try:
+                if not self.field("Business Purpose").input_value().strip():
+                    texts["Business Purpose"] = purpose
+            except Exception:
+                texts["Business Purpose"] = purpose
+            self.last_values["Business Purpose"] = purpose
+            checks.append(f"개인 경비로 표시(영수증 없는 {value} 카드 경비 — 맞는지 확인)")
+
         # 1-2. Date Range (Accommodation처럼 이 칸이 있는 경비만: 1박, 새벽 영수증은 전날부터)
         self.fill_stay_range(rec, done, checks, 3.0 if changed_type else 0.8)
 
@@ -6377,8 +6485,8 @@ class ConcurBot:
                     f"Receipt Status({want_receipt})", lambda: self.choose_option(trigger, want_receipt)):
                 done.append(f"Receipt Status={want_receipt}")
 
-        # 6. Personal Expense (항목에서 체크한 것만)
-        if extra.get("Personal Expense"):
+        # 6. Personal Expense (항목에서 체크한 것, 영수증 없는 Other 카드 경비)
+        if extra.get("Personal Expense") or personal:
             box = page.get_by_label(self._re("Personal Expense", exact=False)).first
             if safely("Personal Expense", lambda: box.check(timeout=3000)):
                 done.append("Personal Expense 체크")
@@ -7234,6 +7342,73 @@ class ConcurBot:
             results.append(row)
         return results
 
+    def fill_card_rows(self, receipts: list, visited: set, work_dir: Path, start_no: int = 1) -> list:
+        """리포트에 이미 들어 있는 카드 경비(Payment Type IBIP 등, 영수증이 아직 없는 줄)에 맞는 영수증을 넣습니다.
+        사용자(2026-12-02): 카드 경비가 있는데 들어가 입력·사진을 넣지 않고 새 경비를 만들어 날짜가 겹쳤음 →
+        새로 만들기 전에 날짜·금액이 같은 카드 경비 줄을 열어 칸을 채우고 사진을 붙임. 앞에서(process_expenses) 이미 연
+        경비(visited: (날짜, 금액))는 건너뜀. 영수증이 없어도 Expense Type이 Other 등(개인_경비_유형)이면 개인 경비로 저장."""
+        page, results = self.page, []
+        try:
+            self.back_to_report()
+        except Exception:
+            pass
+        try:
+            page.locator(self.sel("경비 목록")).first.wait_for(state="visible", timeout=self.timeout_ms)
+            rows = page.evaluate(JS_READ_ROW_INFO, self.sel("경비 목록")) or []
+        except Exception as e:
+            self.log(f"   리포트 경비 목록을 읽지 못했습니다: {str(e).splitlines()[0][:80]}")
+            return results
+        personal_types = set(self.cfg.get("개인_경비_유형") or [])
+        todo = []
+        for info in rows:
+            parsed = parse_entry_rows([info.get("texts") or []])
+            if not parsed or info.get("receipt") or info.get("pocket"):
+                continue
+            iso, amount, _ = parsed[0]
+            if (iso, amount) in visited:
+                continue
+            rec = find_receipt([r for r in receipts if not r.used_for], iso, amount)
+            if rec is not None:
+                rec.used_for = f"카드 경비 {iso} {amount:,}"
+                todo.append((iso, amount, rec))
+            elif personal_types & set(info.get("texts") or []):
+                todo.append((iso, amount, None))
+        for k, (iso, amount, rec) in enumerate(todo):
+            us = f"{date.fromisoformat(iso):%m/%d/%Y}"
+            row = {"순번": start_no + k, "Concur 날짜": us, "Concur 금액": f"{amount:,}", "가게 이름": "",
+                   "영수증": rec.original.name if rec else "", "분류": rec.category if rec else "",
+                   "병원": rec.hospital_en if rec else "", "병원 근거": rec.hospital_src if rec else "",
+                   "도시": (city_name(rec.city) or f"기본({city_name(self.cfg['기본_도시'])})") if rec else "",
+                   "처리": "", "확인 필요": "", "오류": ""}
+            checks = []
+            try:
+                self.log(f"   리포트의 카드 경비 {us} {amount:,}원을 열어 " + (f"{rec.original.name}을(를) 넣습니다."
+                                                                       if rec else "개인 경비로 표시합니다."))
+                if not self.open_expense_row(us, amount, prefer="card"):
+                    raise RuntimeError("리포트 목록에서 그 카드 경비를 열지 못했습니다")
+                upload = None
+                if rec is not None:
+                    upload = (upload_files_for(rec, self.cfg, work_dir, self.upload_tag) if rec.bundle
+                              else prepare_upload_file(rec, self.cfg, work_dir, self.upload_tag))
+                    if not rec.category:
+                        checks.append("분류 없음(영수증만 첨부)")
+                done = self.fill_expense(rec, upload, checks)
+                if not self.save_expense(checks, amount if rec is not None and rec.category in stay_categories(self.cfg) else None):
+                    self.screenshot("card_not_saved")
+                    checks.append("저장 못 함(Concur에서 직접 저장하기)")
+                row["처리"] = ", ".join(done) or "변경 없음"
+                self.log(f"   카드 경비 {us} {amount:,}원 → {rec.original.name if rec else '개인 경비'} | {row['처리']}")
+            except Exception as e:
+                row["오류"] = str(e).splitlines()[0][:200]
+                checks.append("오류")
+                if rec is not None:
+                    rec.used_for = ""                       # 못 넣었으면 새 경비로라도 만들게
+                self.log(f"   카드 경비 오류: {row['오류']}")
+                self.screenshot("card_row")
+            row["확인 필요"] = ", ".join(checks)
+            results.append(row)
+        return results
+
     def ensure_selects(self, checks: list):
         """저장하기 전에 Receipt Status·LCRT가 넣은 값 그대로인지 보고, 비었거나 바뀌었으면 다시 고릅니다.
         2026-11-17 실행: 톨게이트 새 경비에 사진 네 장을 올린 뒤 Receipt Status가 'None Selected'로 비어, 저장하니
@@ -7369,8 +7544,9 @@ class ConcurBot:
         checks.append("경비가 저장됐는지 확인")
         return False
 
-    def open_expense_row(self, date_us: str, amount: int) -> bool:
-        """리포트 경비 목록에서 날짜·금액이 같은 경비를 체크하고 [Edit]로 엽니다(open_first_expense와 같은 방법)."""
+    def open_expense_row(self, date_us: str, amount: int, prefer: str = "") -> bool:
+        """리포트 경비 목록에서 날짜·금액이 같은 경비를 체크하고 [Edit]로 엽니다(open_first_expense와 같은 방법).
+        prefer='card': 같은 날짜·금액 줄이 여럿이면 영수증이 아직 없는 카드 경비 줄을 먼저."""
         page = self.page
         if not self._report_shown():                     # 저장 뒤 리포트 화면이 아니면 돌아감
             try:
@@ -7381,7 +7557,8 @@ class ConcurBot:
         deadline = time.time() + self.timeout_ms / 1000
         while not marked and time.time() < deadline:
             try:
-                marked = bool(page.evaluate(JS_MARK_ROW, {"sel": self.sel("경비 목록"), "date": date_us, "amount": str(amount)}))
+                marked = bool(page.evaluate(JS_MARK_ROW, {"sel": self.sel("경비 목록"), "date": date_us,
+                                                          "amount": str(amount), "prefer": prefer}))
             except Exception:
                 marked = False
             if not marked:
@@ -7761,11 +7938,20 @@ def run_job(mode: str, month_text, ui, base: Path, stop_flag=None):
             log(f"카드 경비는 없습니다({e}). 직접 만들 경비만 만듭니다.")
         manual = [r for r in manual if not r.used_for]
         others = [r for r in receipts if r.use and not r.new_kind and not r.used_for]   # 카드 경비가 없는 영수증(숙박 등)
+        filled = []
+        if mode != "edit" and hasattr(bot, "fill_card_rows"):   # 새로 만들기 전에, 리포트에 이미 있는 카드 경비에 먼저 넣음
+            visited = {(concur_date_to_iso(r.get("Concur 날짜", "")), concur_amount_to_int(r.get("Concur 금액", "")))
+                       for r in results if not r.get("오류")}
+            filled = bot.fill_card_rows(others, visited, work_dir, len(results) + 1)
+            if filled:
+                log(f"리포트에 이미 있던 카드 경비 {len(filled)}건에 영수증·입력을 넣었습니다(새로 만들지 않음).")
+            results += filled
+            others = [r for r in others if not r.used_for]
         if others:                                         # 넣을 카드 경비가 없으면 묻지 않고 새로 만듦(사용자 요청 2026-11-15)
             log(f"Concur에 맞는 카드 경비가 없는 영수증 {len(others)}장은 새 경비로 만듭니다: "
                 + ", ".join(f"{r.main_date} {r.total:,}원 {r.category or '분류 없음'}" for r in others))
             manual += others
-        if not manual and no_cards is not None:
+        if not manual and no_cards is not None and not filled:
             raise no_cards
         if manual:
             kinds = "·".join(dict.fromkeys(r.new_kind or r.category or "영수증" for r in manual))
