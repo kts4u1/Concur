@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-02 하이패스 인쇄물 알아보기"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-02 할인 금액·사용내역 다시"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -2024,6 +2024,7 @@ def fill_from_other_reads(rec, texts: list, cfg: dict, hospitals=None):
         rec.category = text_category("\n".join(t for t in texts if t), cfg)
     if not rec.work_order:
         rec.work_order = next((w for w in (find_work_order(t) for t in texts) if w), "")
+    better_total_from_reads(rec, texts)
     for t in texts:
         if not (t or "").strip():
             continue
@@ -2208,7 +2209,7 @@ class Receipt:
     stay_in: str = ""                               # 인보이스의 입실일(ISO) — 숙박 Date Range는 이날부터 1박
     vendor: str = ""                                # 가게 이름(상호·가맹점명) — 직접 만드는 숙박 경비의 Vendor Name
     turn: int = 0                                   # 옆으로(거꾸로) 찍힌 사진: 시계 방향으로 돌려 읽은 각도(90·180·270)
-    work_order: str = ""                            # 영수증에 적힌 서비스 오더 번호(WO-14128077) → Comment 맨 뒤
+    work_order: str = ""                            # 영수증에 적힌 서비스 오더 번호(WO-12345678) → Comment 맨 뒤
 
     @property
     def main_date(self) -> str:
@@ -2224,10 +2225,17 @@ AMOUNT_WON = re.compile(r"(?<![\d,])(?<!\d\.)(\d{3,7})\s*원")
 # 쉼표 없이 찍힌 금액(예: 주차요금 6000)은 금액 글자 바로 뒤에 있을 때만
 AMOUNT_NEAR_WORD = re.compile(r"(?:합계|총액|금액|요금|결제|받을|청구|판매|주차료|이용료)[^\d\n]{0,8}(\d{3,7})(?![\d,.\-/:년월])")
 # 할인·감면·거스름돈: 맨 위 금액(주차요금 6,500)에서 빼야 실제 낸 금액(합계금액 1,500)이 됨(2026-12-02 사용자 화면)
-SUBTRACT_LABEL = re.compile(r"(?:할인|감면|거스름|잔돈)[^\d\n]{0,10}(\d{1,3}(?:,\d{3})+|\d{3,7})")
-FINAL_LABEL = re.compile(r"(?:합계금액|합계|결제금액|승인금액|실결제|결제요금|청구금액|받을금액|최종금액|카드결제)"
-                         r"[^\d\n]{0,8}(\d{1,3}(?:,\d{3})+|\d{3,7})")
-# 영수증에 손으로 적은 서비스 오더 번호(WO-14128077). OCR이 O를 0·ㅇ으로, 1을 l·I로, 숫자 사이를 띄어 읽어도 받음
+def _spaced_words(words) -> str:
+    """'할인' → '할\\s*인': OCR이 글자 사이를 띄어 읽어도('할 인 금 액') 맞춤"""
+    return "|".join(r"\s*".join(map(re.escape, w)) for w in words)
+
+
+SUBTRACT_WORDS = ("할인", "활인", "할안", "감면", "거스름", "잔돈")      # '활인·할안'은 OCR이 '할인'을 잘못 읽은 것
+FINAL_WORDS = ("합계금액", "합계", "결제금액", "승인금액", "실결제", "결제요금", "청구금액", "받을금액", "최종금액", "카드결제")
+_AMOUNT_AFTER = r"[^\d\n]{0,12}(\d{1,3}(?:,\d{3})+|\d{3,7})"
+SUBTRACT_LABEL = re.compile(rf"(?:{_spaced_words(SUBTRACT_WORDS)}){_AMOUNT_AFTER}")
+FINAL_LABEL = re.compile(rf"(?:{_spaced_words(FINAL_WORDS)}){_AMOUNT_AFTER}")
+# 영수증에 손으로 적은 서비스 오더 번호(WO-12345678). OCR이 O를 0·ㅇ으로, 1을 l·I로, 숫자 사이를 띄어 읽어도 받음
 WORK_ORDER = re.compile(r"(?<![A-Za-z])[Ww]\s?[Oo0○ㅇ]\s*[-–—~_=.·:]?\s*([\dOoIl|](?:\s?[\dOoIl|]){7})(?![\dOoIl|])")
 # 연도 두 자리(26.11.03), 날짜 글자 뒤 8자리(거래일시 20261103)
 DATE_SHORT_YEAR = re.compile(r"(?<![\d.])(2\d)\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})(?![\d.])")
@@ -2406,17 +2414,34 @@ def pick_total(ocr_text: str, amounts: list) -> int:
     t = _fix_amount_text(ocr_text)
     num = lambda m: int(m.group(1).replace(",", ""))
     subs = [num(m) for m in SUBTRACT_LABEL.finditer(t) if 0 < num(m) < top]
-    if not subs:
-        return top
     for d in subs:
         if top - d in amounts:
             return top - d
     finals = [num(m) for m in FINAL_LABEL.finditer(t) if num(m) in amounts and num(m) < top]
-    return finals[-1] if finals else top
+    for f in reversed(finals):      # '할인' 글자를 못 읽어도: 합계금액 1,500이고 6,500 - 1,500 = 5,000이 영수증에 있으면
+        if top - f in amounts:      # (공급가액 9,091 + 부가세 909 = 합계 10,000은 합계가 가장 큰 금액이라 그대로)
+            return f
+    return finals[-1] if subs and finals else top
+
+
+def better_total_from_reads(rec, texts: list) -> bool:
+    """처음 읽은 글자에서는 할인 줄이 깨졌지만 다른 읽기(크게 읽기 등)에는 있을 때: 그 읽기에도 같은 가장 큰 금액이 있고
+    할인을 뺀 금액이 나오면 그 금액으로(2026-12-02 주차 6,500 → 1,500). → 바꿨으면 True"""
+    if not rec.total or toll_statement_info(rec.ocr_text) or mileage_form_info(rec.ocr_text) or is_hipass_sheet(rec.ocr_text):
+        return False
+    for t in texts:
+        amts = find_amounts(t or "")
+        if rec.total in amts:
+            v = pick_total(t, amts)
+            if 0 < v < rec.total:
+                rec.amounts = [v] + [a for a in rec.amounts if a != v]
+                rec.total = v
+                return True
+    return False
 
 
 def find_work_order(text: str) -> str:
-    """영수증에 적힌 서비스 오더 번호 → 'WO-14128077'(숫자 8자리), 없으면 ''"""
+    """영수증에 적힌 서비스 오더 번호 → 'WO-12345678'(숫자 8자리), 없으면 ''"""
     for m in WORK_ORDER.finditer(text or ""):
         digits = m.group(1).translate(str.maketrans("OoIl|", "00111")).replace(" ", "")
         if len(digits) == 8 and digits.isdigit():
@@ -3834,6 +3859,14 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
                 best_angle, best_text, best_q = angle, t, q
         return (best_angle, best_text) if best_angle and best_q >= base + 3 else (0, text)
 
+    papers = {}
+
+    def paper(orig: Path) -> bool:
+        """흰 종이가 크게 보이는 사진인지(한 번만 봄)"""
+        if orig.name not in papers:
+            papers[orig.name] = looks_like_paper(orig)
+        return papers[orig.name]
+
     auto, receipts, early_names = {}, [], set()
     try:
         for orig, taken in originals:
@@ -3850,7 +3883,7 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
             if (orig.name not in early_names and not first.date_from_ocr and not first.category
                     and receipt_word_hits(text, cfg) < 2
                     and (len(compact(text)) >= 8 or cached(f"{orig.name}#회전90", st) is not None
-                         or looks_like_paper(orig))):
+                         or paper(orig))):
                 turn, turned = best_turn(orig, st, text, first, taken)
                 if turn:
                     counts["회전"] += 1
@@ -3878,8 +3911,9 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
                 counts["분류"] += 1
             # 날짜나 금액을 못 읽은 영수증(또는 영수증 글자가 보이는 사진, 글자를 꽤 읽은 사진)은 줄이지 않고 크게 다시 읽음
             # (2026-12-02: 멀리서 찍은 하이패스 사용내역은 글자가 작아 깨져 영수증 글자도 못 찾았음)
+            # 글자를 거의 못 읽었어도 흰 종이(서류) 사진이면 크게 읽음(2026-12-02: 사용내역 표 글자가 작아 거의 못 읽음)
             big_read = missing and (first_is_receipt or receipt_word_hits(text, cfg) or is_stay_invoice(text)
-                                    or looks_like_text_photo(text) or bool(turn))
+                                    or looks_like_text_photo(text) or bool(turn) or paper(orig))
             if big_read:
                 counts["크게"] += 1
                 big = zoomed_text(orig, st, src, tag)

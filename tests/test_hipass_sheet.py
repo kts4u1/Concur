@@ -87,3 +87,44 @@ def test_single_toll_receipt_still_counts(tmp_path, monkeypatch):
     by, rows = build(tmp_path, monkeypatch, {"2026-11-11_140600.jpg": ONE_RECEIPT})
     rec = by["2026-11-11_140600.jpg"]
     assert rec.use and rec.total == 3200 and rec.category == "톨게이트"
+
+
+# ---------- 2026-12-02 두 번째 화면: 멀리서 찍은 사용내역(IMG_5723)을 거의 못 읽어 인쇄물 두 장이 붙을 곳이 없었음 ----------
+
+def test_paper_photo_with_tiny_table_is_read_bigger(tmp_path, monkeypatch):
+    import pytest
+    pytest.importorskip("cv2")
+    pytest.importorskip("PIL")
+    from PIL import Image
+    src = tmp_path / "src"
+    src.mkdir()
+    texts = {"2026-12-02_090000.jpg": "1/1",                             # 표 글자가 작아 거의 못 읽음
+             "2026-12-02_090100.jpg": SHEET.replace("11월11일", "11월03일"),
+             "2026-12-02_090200.jpg": SHEET}
+    for name in texts:
+        Image.new("RGB", (40, 60), "white").save(src / name)            # 흰 종이 사진
+    zoom_calls = []
+
+    class FakeOcr:
+        def __init__(self, temp_dir):
+            pass
+
+        def read(self, path):
+            return texts.get(path.name, "")
+
+        def read_zoomed(self, path):
+            zoom_calls.append(path.name)
+            return STATEMENT if path.name == "2026-12-02_090000.jpg" else ""
+
+    monkeypatch.setattr(ca, "WindowsOcr", FakeOcr)
+    cfg = ca.default_settings()
+    cfg.update({"영수증_원본_폴더": str(src), "영수증_보정_사용": False})
+    results = tmp_path / "결과"
+    results.mkdir()
+    recs = ca.build_receipts(cfg, ca.TargetMonth(2026, 11), [], results, tmp_path / "w", lambda s="": None)
+    by = {r.original.name: r for r in recs}
+    stmt = by["2026-12-02_090000.jpg"]
+    assert "2026-12-02_090000.jpg" in zoom_calls                         # 예전: 영수증 글자가 없어 크게 읽지 않았음
+    assert stmt.use and stmt.total == 65400 and stmt.main_date.startswith("2026-11") and stmt.category == "톨게이트"
+    assert sorted(p.name for p in stmt.bundle) == ["2026-12-02_090100.jpg", "2026-12-02_090200.jpg"]
+    assert all(by[n].bundled_into == stmt.original.name for n in ("2026-12-02_090100.jpg", "2026-12-02_090200.jpg"))

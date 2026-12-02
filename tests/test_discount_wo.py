@@ -117,3 +117,44 @@ def test_work_order_found_by_zoomed_read(tmp_path, monkeypatch):
         rows = {r["파일"]: r for r in csv.DictReader(f)}
     assert rows["2026-11-13_135700.jpg"]["WO 번호"] == "WO-10203040"
     assert not ca.review_row_edited(rows["2026-11-13_135700.jpg"])       # 자동으로 찾은 것은 '고침'이 아님
+
+
+# ---------- 2026-12-02 두 번째 화면: 새 판에서도 6,500원(할인 줄 글자가 깨졌거나 띄어 읽힘) ----------
+
+def test_discount_label_spaced_or_misread():
+    spaced = "주 차 요 금 : 6,500원\n할 인 금 액 : 5,000원\n합 계 금 액 : 1,500원"
+    assert ca.pick_total(spaced, [6500, 5000, 1500]) == 1500           # 글자 사이를 띄어 읽음
+    assert ca.pick_total("주차요금:6,500원 활인금액:5,000원", [6500, 5000, 1500]) == 1500   # '할인'을 '활인'으로
+    # '할인' 줄이 깨져도 합계금액 1,500 + (6,500 - 1,500 = 5,000)이 있으면 1,500
+    assert ca.pick_total("주차요금:6,500원\n%#엽금액:5,000원\n합계금액:1,500원", [6500, 5000, 1500]) == 1500
+    assert ca.pick_total("공급가액 9,091 부가세 909 합계 10,000", [9091, 909, 10000]) == 10000   # 그대로
+    assert ca.pick_total("합계 6,500원 주차요금 6,500원 영수증번호 1,500", [6500, 1500]) == 6500     # 뺀 금액 근거 없음
+
+
+def test_discount_found_in_zoomed_read(tmp_path, monkeypatch):
+    """처음 읽은 글자에는 할인·합계 줄이 깨져 6,500만 보이고, 크게 읽은 글자(WO 번호 찾으며 읽음)에는 다 보임"""
+    src = tmp_path / "src"
+    src.mkdir()
+    name = "2026-11-13_135700.jpg"
+    (src / name).write_bytes(b"x")
+    first = "\"결.4\"투누~주&수 매출전표\n주차장 명칭 :가나다주차장\n발행일자:2026-11-13\n주차요금:6,500원\n%#$금@:5,0O0원"
+
+    class FakeOcr:
+        def __init__(self, temp_dir):
+            pass
+
+        def read(self, path):
+            return first
+
+        def read_zoomed(self, path):
+            return PARKING
+
+    monkeypatch.setattr(ca, "WindowsOcr", FakeOcr)
+    cfg = ca.default_settings()
+    cfg.update({"영수증_원본_폴더": str(src), "영수증_보정_사용": False})
+    results = tmp_path / "결과"
+    results.mkdir()
+    recs = ca.build_receipts(cfg, ca.TargetMonth(2026, 11), [], results, tmp_path / "w", lambda s="": None)
+    rec = recs[0]
+    assert rec.total == 1500 and rec.work_order == "WO-10203040"     # 예전: 6,500
+    assert rec.main_date == "2026-11-13" and rec.category == "주차"
