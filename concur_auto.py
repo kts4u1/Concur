@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-02 WO 번호 영어로 읽기"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-02 개인 비용 가맹점"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -326,8 +326,10 @@ def default_settings():
         "분류_우선순위": ["식대", "마일리지", "숙박", "카페", "주차", "톨게이트"],   # 사용자가 쓰는 순서(2026-11-16)
         "_영수증_판별_설명": "폴더에 일반 사진이 섞여 있어도 됩니다. 금액이 보이고 아래 글자·OCR 날짜·분류 키워드 중 하나가 있으면 영수증으로 봅니다. 아니면 영수증 목록 맨 아래에 '사용 X'로 넣습니다.",
         "영수증_판별_단어": ["합계", "결제", "승인", "카드", "영수증", "금액", "부가세", "사업자", "매출", "가맹점", "거래", "주차"],
-        "_개인_경비_설명": "영수증이 없는 카드 경비 중 Expense Type이 '개인_경비_유형'에 있는 것(예: Other, 온라인 결제)은 Business Purpose에 '개인_경비_Business_Purpose'를 넣고 Personal Expense에 체크해 저장합니다(사용자 설명 2026-12-02). 끄려면 '개인_경비_유형'을 []로 바꾸세요.",
+        "_개인_경비_설명": "영수증이 없는 카드 경비 중 Expense Type이 '개인_경비_유형'에 있거나 가맹점 이름에 '개인_경비_가맹점' 글자가 든 것(예: ONLINE PAYMENTS BY STRIPE — 법인카드로 냈지만 내 돈으로 낼 AI 서비스 구독)은 Business Purpose에 '개인_경비_Business_Purpose'를 넣고 Personal Expense에 체크해 저장합니다(Expense Type이 Undefined면 '개인_경비_Expense_Type'을 고름, 사용자 설명 2026-12-02). 끄려면 두 목록을 []로 바꾸세요.",
         "개인_경비_유형": ["Other"],
+        "개인_경비_가맹점": ["STRIPE", "ANTHROPIC", "CLAUDE"],
+        "개인_경비_Expense_Type": "Other",
         "개인_경비_Business_Purpose": "Other",
         "_Comment_WO_설명": "영수증에 적은 서비스 오더 번호(WO-숫자 8자리)를 읽어 Concur Comment 맨 뒤에 넣습니다. 처음 읽을 때 못 찾으면 작은 글자를 크게 다시 읽어 봅니다. 넣지 않으려면 false로 바꾸세요.",
         "Comment_WO_번호_넣기": True,
@@ -2465,6 +2467,12 @@ def pick_total(ocr_text: str, amounts: list) -> int:
         if top - f in amounts:      # (공급가액 9,091 + 부가세 909 = 합계 10,000은 합계가 가장 큰 금액이라 그대로)
             return f
     return finals[-1] if subs and finals else top
+
+
+def personal_vendor(vendor: str, cfg: dict) -> bool:
+    """가맹점 이름에 '개인_경비_가맹점' 글자(STRIPE 등)가 들어 있는지(대소문자 상관없이)"""
+    v = (vendor or "").upper()
+    return bool(v) and any(w and str(w).upper() in v for w in (cfg.get("개인_경비_가맹점") or []))
 
 
 def better_total_from_reads(rec, texts: list) -> bool:
@@ -5295,6 +5303,7 @@ class ConcurBot:
         self.save_dialog_wait_s = 12.0   # [Save Expense] 뒤 '필수 정보 빠짐' 창을 기다리는 시간
         self.save_retry_s = 15.0         # 그 뒤로도 화면이 그대로면 다시 누르기까지 기다리는 시간
         self.upload_tag = ""             # 올릴 사진 이름에 넣는 실행마다 다른 글자(run_job이 정함, 테스트는 빈칸)
+        self.current_vendor = ""         # 지금 연 경비의 가맹점 이름(개인 비용 가맹점 STRIPE 등 찾기)
         self.confirm_added = []          # 보관함에서 올렸는데 '이미지를 합친다' 확인 창으로 바로 붙은 사진
         self.added_by_confirm = ""
         self.login_timeout_s = 600
@@ -6517,18 +6526,22 @@ class ConcurBot:
         # 1. Expense Type (Concur에 Undefined일 때만, 고르면 화면 칸이 바뀔 수 있어 맨 먼저)
         trigger, value = self.find_select(self.sel("Expense Type"))
         changed_type = False
+        by_vendor = rec is None and personal_vendor(getattr(self, "current_vendor", ""), self.cfg)
         if trigger is not None and value == t["Undefined"]:
             new_type = (self.cfg.get("Undefined일_때_선택할_유형") or {}).get(category) if category else ""
+            if by_vendor:                                 # 개인 비용 가맹점(STRIPE 등)은 Other로
+                new_type = str(self.cfg.get("개인_경비_Expense_Type") or "Other")
             if not new_type:
                 checks.append("Expense Type 직접 고르기(맞는 자동 입력 항목 없음)")
             elif safely(f"Expense Type({new_type})", lambda: self.choose_option(trigger, new_type)):
                 done.append(f"Expense Type={new_type}")
                 changed_type = True
+                value = new_type if by_vendor else value
 
-        # 영수증이 없는 카드 경비 중 Expense Type이 Other 등이면 개인 경비(사용자 설명 2026-12-02: Business Purpose 'Other',
-        # 아래로 내려 Personal Expense 체크 → 저장)
+        # 영수증이 없는 카드 경비 중 Expense Type이 Other 등이거나 가맹점이 STRIPE 등이면 개인 경비
+        # (사용자 설명 2026-12-02: 법인카드로 냈지만 내 돈으로 낼 비용 → Business Purpose 'Other', 아래로 내려 Personal Expense 체크 → 저장)
         personal = (rec is None and trigger is not None
-                    and value in (self.cfg.get("개인_경비_유형") or []))
+                    and (value in (self.cfg.get("개인_경비_유형") or []) or by_vendor))
         if personal:
             purpose = str(self.cfg.get("개인_경비_Business_Purpose") or "Other")
             texts = dict(texts)
@@ -7461,12 +7474,13 @@ class ConcurBot:
             if (iso, amount) in visited:
                 continue
             rec = find_receipt([r for r in receipts if not r.used_for], iso, amount)
+            line = " ".join(info.get("texts") or [])
             if rec is not None:
                 rec.used_for = f"카드 경비 {iso} {amount:,}"
-                todo.append((iso, amount, rec))
-            elif personal_types & set(info.get("texts") or []):
-                todo.append((iso, amount, None))
-        for k, (iso, amount, rec) in enumerate(todo):
+                todo.append((iso, amount, rec, line))
+            elif personal_types & set(info.get("texts") or []) or personal_vendor(line, self.cfg):
+                todo.append((iso, amount, None, line))
+        for k, (iso, amount, rec, line) in enumerate(todo):
             us = f"{date.fromisoformat(iso):%m/%d/%Y}"
             row = {"순번": start_no + k, "Concur 날짜": us, "Concur 금액": f"{amount:,}", "가게 이름": "",
                    "영수증": rec.original.name if rec else "", "분류": rec.category if rec else "",
@@ -7485,6 +7499,7 @@ class ConcurBot:
                               else prepare_upload_file(rec, self.cfg, work_dir, self.upload_tag))
                     if not rec.category:
                         checks.append("분류 없음(영수증만 첨부)")
+                self.current_vendor = line
                 done = self.fill_expense(rec, upload, checks)
                 if not self.save_expense(checks, amount if rec is not None and rec.category in stay_categories(self.cfg) else None):
                     self.screenshot("card_not_saved")
@@ -7800,6 +7815,7 @@ class ConcurBot:
                               else prepare_upload_file(rec, self.cfg, work_dir, self.upload_tag))
                     if rec.bundle:
                         self.log(f"   하이패스 사용내역과 영수증 인쇄물 {len(rec.bundle)}장을 차례로 올립니다.")
+                self.current_vendor = row["가게 이름"]
                 done = self.fill_expense(rec, upload, checks)
                 row["처리"] = ", ".join(done) or "변경 없음"
                 self.log(f"   ({i}/{total}) {date_text} {amount_text}원 → "

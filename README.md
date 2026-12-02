@@ -144,7 +144,7 @@ iPhone 카메라로 찍으면 iCloud 사진으로 올라가고 PC로도 자동�
 
 **리포트에 이미 있는 카드 경비(Payment Type IBIP 등):** 새 경비를 만들기 전에 리포트 목록에서 날짜·금액이 같고 아직 영수증이 없는 카드 경비 줄을 찾아 **들어가서** Business Purpose·City·LCRT·Receipt Status·Comment를 채우고 사진을 붙인 뒤 저장합니다(Out of Pocket으로 직접 만든 줄·사진이 이미 붙은 줄은 건드리지 않음). 예전 판이 카드 경비 옆에 같은 날짜·금액의 새 경비(Out of Pocket)를 만들어 둔 리포트는, **그 Out of Pocket 경비를 Concur에서 먼저 지운 뒤** ②를 다시 눌러 주세요.
 
-**영수증 없는 'Other' 카드 경비(온라인 결제 등):** Business Purpose에 `Other`를 넣고 **Personal Expense(do not reimburse)에 체크**한 뒤 저장합니다. 결과 파일 '확인 필요'에 "개인 경비로 표시"가 남으니 맞는지 확인하세요. 다른 Expense Type도 이렇게 하려면 설정 `개인_경비_유형`에 더하고, 끄려면 `[]`로 바꾸세요.
+**개인 비용(법인카드로 냈지만 내 돈으로 낼 것):** 영수증 없는 카드 경비 중 **Expense Type이 Other**이거나 **가맹점 이름에 STRIPE·ANTHROPIC·CLAUDE**가 든 것(예: `ONLINE PAYMENTS BY STRIPE` — AI 서비스 구독)은 Business Purpose에 `Other`를 넣고 **Personal Expense(do not reimburse)에 체크**한 뒤 저장합니다. Expense Type이 Undefined로 와 있으면 Other를 먼저 고릅니다. 결과 파일 '확인 필요'에 "개인 경비로 표시"가 남으니 맞는지 확인하세요. 기준은 설정 `개인_경비_유형`(Expense Type)·`개인_경비_가맹점`(가맹점 글자)에서 더하거나 뺄 수 있고, 끄려면 둘 다 `[]`로 바꾸세요.
 
 **저장이 안 되는 경비:** 필수 칸을 채울 수 없어 저장이 안 되는 경비는 그대로 두고 화면 위 '4 of 12' 옆 화살표로 다음 경비로 넘어갑니다(뒤 경비를 계속 넣음). 결과 파일 '확인 필요'에 "저장 못 함"이 남습니다.
 

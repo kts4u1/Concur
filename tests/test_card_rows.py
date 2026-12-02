@@ -23,7 +23,7 @@ PAGE = """<!doctype html><meta charset="utf-8">
 <div id="form" style="display:none">
   <div><span id="prog"></span> <button aria-label="Next" onclick="nextArrow()">&gt;</button></div>
   <button onclick="save()">Save Expense</button> <button onclick="nextExpense()">Next Expense</button>
-  <p>Expense Type *</p><span name="expenseType" id="type"></span>
+  <p>Expense Type *</p><span name="expenseType" id="type" onclick="openList('type', this)"></span>
   <label for="transactionDate-date-input-field-input">Transaction Date</label>
   <input id="transactionDate-date-input-field-input">
   <label for="businessPurpose">Business Purpose</label><input id="businessPurpose" oninput="dirty = true">
@@ -49,7 +49,7 @@ window.expenses = EXPENSES; window.steps = []; let editing = null, dirty = false
 const NEED_ATTENDEES = ATTENDEES;
 const PIX = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const lists = {city: ['Gwangju (ex Kwangju), KOREA, REPUBLIC OF', 'Seoul, KOREA, REPUBLIC OF', 'Sunnyvale, California'],
-               lcrt: ['NA'], receipt: ['No Receipt', 'Receipt']};
+               lcrt: ['NA'], receipt: ['No Receipt', 'Receipt'], type: ['Other', 'Parking & Toll']};
 let target = null;
 const $ = id => document.getElementById(id);
 const show = (id, on) => { $(id).style.display = on ? 'block' : 'none'; };
@@ -72,6 +72,7 @@ function editSel() { const cb = document.querySelector('#list input:checked'); i
 function attached(inp) { Array.from(inp.files).forEach(f => pending.push(f.name)); inp.value = '';
   show('pane', 0); show('viewer', 1); $('vname').textContent = pending[0]; }
 function store() { const e = expenses[editing]; e.purpose = $('businessPurpose').value; e.comment = $('comment').value;
+  e.type = $('type').textContent;
   e.personal = $('personal').checked; e.city = $('location').textContent;
   e.receipt = document.querySelector('[name=receiptType]').textContent; e.uploads = e.uploads.concat(pending); }
 function save() { store(); steps.push('save ' + editing); show('form', 0); show('report', 1); drawRows(); }
@@ -266,3 +267,35 @@ def test_run_job_fills_card_rows_before_making_new(tmp_path, monkeypatch):
     ca.run_job("full", "2026-11", UI(), base)
     assert ("2026-11-16", 22) in made["visited"]                 # ②에서 이미 연 경비는 건너뜀
     assert made["manual"] == [9000]                              # 카드 경비에 넣은 6,000원은 새로 만들지 않음
+
+
+def test_stripe_payment_is_personal_even_when_undefined(browser, tmp_path):
+    """사용자(2026-12-02): 'ONLINE PAYMENTS BY STRIPE'(법인카드로 냈지만 내 돈으로 낼 AI 서비스 구독)는 앞으로도
+    Business Purpose 'Other' + Personal Expense 체크 후 저장. Expense Type이 Undefined로 와도 Other를 고름."""
+    exps = [card("11/16/2026", "22.00", "ONLINE PAYMENTS BY STRIPE", type_="Undefined", cur="USD"),
+            card("11/19/2026", "1,500", "GA NA DA PARKING", type_="Undefined")]
+    page = open_page(browser, expenses=exps)
+    rows = make_bot(page).fill_card_rows([], set(), tmp_path / "w")
+    exp = page.evaluate("expenses")
+    assert exp[0]["type"] == "Other" and exp[0]["purpose"] == "Other" and exp[0]["personal"] is True
+    assert "purpose" not in exp[1]                                  # 다른 가맹점은 그대로(열지 않음)
+    assert len(rows) == 1 and "개인 경비로 표시" in rows[0]["확인 필요"]
+
+    page = open_page(browser, expenses=exps)                        # ②에서 차례로 열 때(process_expenses 길)
+    page.evaluate("show('report', 0); show('form', 1); load(0)")
+    bot = make_bot(page)
+    bot.current_vendor = "ONLINE PAYMENTS BY STRIPE Sunnyvale, California"
+    checks = []
+    done = bot.fill_expense(None, None, checks)
+    assert "Expense Type=Other" in done
+    assert page.evaluate("document.getElementById('personal').checked") is True
+    assert page.evaluate("document.getElementById('businessPurpose').value") == "Other"
+    assert not any("Expense Type 직접 고르기" in c for c in checks)
+
+
+def test_personal_vendor_words():
+    cfg = ca.default_settings()
+    assert ca.personal_vendor("ONLINE PAYMENTS BY STRIPE", cfg) and ca.personal_vendor("anthropic, pbc", cfg)
+    assert not ca.personal_vendor("K C P - GA NA PA KING", cfg) and not ca.personal_vendor("", cfg)
+    cfg["개인_경비_가맹점"] = []
+    assert not ca.personal_vendor("ONLINE PAYMENTS BY STRIPE", cfg)
