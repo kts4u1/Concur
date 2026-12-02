@@ -235,7 +235,8 @@ def build_with_zoom(tmp_path, monkeypatch, main, zoomed):
 
     monkeypatch.setattr(ca, "WindowsOcr", FakeOcr)
     cfg = ca.default_settings()
-    cfg.update({"영수증_원본_폴더": str(src), "영수증_보정_사용": False})
+    cfg.update({"영수증_원본_폴더": str(src), "영수증_보정_사용": False,
+                "Comment_WO_번호_넣기": False})            # 금액 때문에 다시 읽는지만 봄(WO 번호 찾기는 tests/test_discount_wo.py)
     results = tmp_path / "결과"
     results.mkdir()
     lines = []

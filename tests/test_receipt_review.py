@@ -13,7 +13,7 @@ import concur_auto as ca
 NOV = ca.TargetMonth(2026, 11)
 TEXTS = {"IMG_0001.JPG": "원광대병원 주차 2026.11.02 합계 2,000",
          "IMG_0002.JPG": "다이소 2026.11.05 합계 9,000",
-         "IMG_0003.JPG": "스타벅스 아메리카노 2026.11.05 합계 4,500"}
+         "IMG_0003.JPG": "WO-10203040 스타벅스 아메리카노 2026.11.05 합계 4,500"}
 
 
 class FakeOcr:
@@ -156,6 +156,14 @@ def test_review_window(made, tmp_path):
         assert rv.vars["cat"].get() == rv.NO_CATEGORY_TEXT and rv.vars["amount"].get() == "9,000"
         assert "식대" in rv.cat_box.cget("values") and "9,000" in rv.amount_box.cget("values")
         assert rv.file_label.cget("text") == "IMG_0002.JPG"
+        assert rv.wo_label.cget("text") == ""                                 # WO 번호가 없는 영수증
+        wo_iid = next(i for i in rv.tree.get_children() if rv.rows[int(i)]["파일"] == "IMG_0003.JPG")
+        rv.tree.selection_set(wo_iid)
+        rv.on_select()
+        assert "WO-10203040" in rv.wo_label.cget("text")                      # 영수증에서 읽은 WO 번호를 보여 줌
+        assert rv.tree.item(wo_iid, "values")[0] == "✓"                       # 자동으로 찾은 것은 '고침'이 아님
+        rv.tree.selection_set(iid)
+        rv.on_select()
         rv.vars["cat"].set("식대")
         rv.on_edit()
         assert rv.tree.item(iid, "values")[0] == "✎ 고침" and rv.dirty

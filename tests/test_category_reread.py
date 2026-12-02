@@ -74,7 +74,8 @@ def run(tmp_path, monkeypatch, texts, zoomed, use_pre=False, enhanced=None):
     monkeypatch.setattr(ca, "WindowsOcr", FakeOcr)
     monkeypatch.setattr(ca, "make_enhanced_copy", fake_enhanced_copy)
     cfg = ca.default_settings()
-    cfg.update({"영수증_원본_폴더": str(src), "보정본_폴더": str(src / "p"), "영수증_보정_사용": use_pre})
+    cfg.update({"영수증_원본_폴더": str(src), "보정본_폴더": str(src / "p"), "영수증_보정_사용": use_pre,
+                "Comment_WO_번호_넣기": False})            # 분류 때문에 다시 읽는지만 봄(WO 번호는 tests/test_discount_wo.py)
     results = tmp_path / "결과"
     results.mkdir()
     lines = []

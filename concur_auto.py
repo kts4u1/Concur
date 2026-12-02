@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-02 옆으로 찍힌 사진 돌려 읽기"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-02 할인 뺀 금액·WO 번호 Comment"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -326,6 +326,8 @@ def default_settings():
         "분류_우선순위": ["식대", "마일리지", "숙박", "카페", "주차", "톨게이트"],   # 사용자가 쓰는 순서(2026-11-16)
         "_영수증_판별_설명": "폴더에 일반 사진이 섞여 있어도 됩니다. 금액이 보이고 아래 글자·OCR 날짜·분류 키워드 중 하나가 있으면 영수증으로 봅니다. 아니면 영수증 목록 맨 아래에 '사용 X'로 넣습니다.",
         "영수증_판별_단어": ["합계", "결제", "승인", "카드", "영수증", "금액", "부가세", "사업자", "매출", "가맹점", "거래", "주차"],
+        "_Comment_WO_설명": "영수증에 적은 서비스 오더 번호(WO-숫자 8자리)를 읽어 Concur Comment 맨 뒤에 넣습니다. 처음 읽을 때 못 찾으면 작은 글자를 크게 다시 읽어 봅니다. 넣지 않으려면 false로 바꾸세요.",
+        "Comment_WO_번호_넣기": True,
         "_병원_엑셀_설명": "병원 정보 엑셀(MR System Information 탭)을 고르면 실행할 때마다 새 병원을 병원목록.csv에 더합니다. 영문 이름은 한글을 자동으로 바꾼 것이라 확인이 필요합니다. 열을 비워 두면 병원 이름처럼 보이는 열을 자동으로 고르고, 열 제목(예: 병원명)이나 열 문자(예: C)를 적어도 됩니다.",
         "병원_엑셀_파일": "",
         "병원_엑셀_탭": "MR|CT|XR|MR System Information",
@@ -2020,6 +2022,8 @@ def fill_from_other_reads(rec, texts: list, cfg: dict, hospitals=None):
     low = {cities[n] for n in low_names if n in cities}
     if not rec.category:
         rec.category = text_category("\n".join(t for t in texts if t), cfg)
+    if not rec.work_order:
+        rec.work_order = next((w for w in (find_work_order(t) for t in texts) if w), "")
     for t in texts:
         if not (t or "").strip():
             continue
@@ -2204,6 +2208,7 @@ class Receipt:
     stay_in: str = ""                               # 인보이스의 입실일(ISO) — 숙박 Date Range는 이날부터 1박
     vendor: str = ""                                # 가게 이름(상호·가맹점명) — 직접 만드는 숙박 경비의 Vendor Name
     turn: int = 0                                   # 옆으로(거꾸로) 찍힌 사진: 시계 방향으로 돌려 읽은 각도(90·180·270)
+    work_order: str = ""                            # 영수증에 적힌 서비스 오더 번호(WO-14128077) → Comment 맨 뒤
 
     @property
     def main_date(self) -> str:
@@ -2218,6 +2223,12 @@ AMOUNT_WITH_SEP = re.compile(r"(?<![\d,])(?<!\d\.)\d{1,3}(?:[,.]\d{3})+(?![\d,]|
 AMOUNT_WON = re.compile(r"(?<![\d,])(?<!\d\.)(\d{3,7})\s*원")
 # 쉼표 없이 찍힌 금액(예: 주차요금 6000)은 금액 글자 바로 뒤에 있을 때만
 AMOUNT_NEAR_WORD = re.compile(r"(?:합계|총액|금액|요금|결제|받을|청구|판매|주차료|이용료)[^\d\n]{0,8}(\d{3,7})(?![\d,.\-/:년월])")
+# 할인·감면·거스름돈: 맨 위 금액(주차요금 6,500)에서 빼야 실제 낸 금액(합계금액 1,500)이 됨(2026-12-02 사용자 화면)
+SUBTRACT_LABEL = re.compile(r"(?:할인|감면|거스름|잔돈)[^\d\n]{0,10}(\d{1,3}(?:,\d{3})+|\d{3,7})")
+FINAL_LABEL = re.compile(r"(?:합계금액|합계|결제금액|승인금액|실결제|결제요금|청구금액|받을금액|최종금액|카드결제)"
+                         r"[^\d\n]{0,8}(\d{1,3}(?:,\d{3})+|\d{3,7})")
+# 영수증에 손으로 적은 서비스 오더 번호(WO-14128077). OCR이 O를 0·ㅇ으로, 1을 l·I로, 숫자 사이를 띄어 읽어도 받음
+WORK_ORDER = re.compile(r"(?<![A-Za-z])[Ww]\s?[Oo0○ㅇ]\s*[-–—~_=.·:]?\s*([\dOoIl|](?:\s?[\dOoIl|]){7})(?![\dOoIl|])")
 # 연도 두 자리(26.11.03), 날짜 글자 뒤 8자리(거래일시 20261103)
 DATE_SHORT_YEAR = re.compile(r"(?<![\d.])(2\d)\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})(?![\d.])")
 DATE_COMPACT = re.compile(r"(?:일시|일자|날짜|거래일|승인일|판매일|결제일|입차|출차)\D{0,6}(20\d{2})(\d{2})(\d{2})(?!\d)")
@@ -2384,6 +2395,33 @@ def amount_values(ocr_text: str) -> list:
     values += [int(m.group(1)) for m in AMOUNT_WON.finditer(ocr_text)]
     values += [int(m.group(1)) for m in AMOUNT_NEAR_WORD.finditer(ocr_text)]
     return [v for v in values if v > 0]
+
+
+def pick_total(ocr_text: str, amounts: list) -> int:
+    """대표 금액: 보통은 가장 큰 금액. 할인·감면·거스름돈이 있으면 그만큼 뺀 금액이 영수증에 있을 때 그 금액
+    (주차요금 6,500 - 할인금액 5,000 = 합계금액 1,500), 없으면 '합계금액·결제금액' 글자 뒤 금액."""
+    if not amounts:
+        return 0
+    top = max(amounts)
+    t = _fix_amount_text(ocr_text)
+    num = lambda m: int(m.group(1).replace(",", ""))
+    subs = [num(m) for m in SUBTRACT_LABEL.finditer(t) if 0 < num(m) < top]
+    if not subs:
+        return top
+    for d in subs:
+        if top - d in amounts:
+            return top - d
+    finals = [num(m) for m in FINAL_LABEL.finditer(t) if num(m) in amounts and num(m) < top]
+    return finals[-1] if finals else top
+
+
+def find_work_order(text: str) -> str:
+    """영수증에 적힌 서비스 오더 번호 → 'WO-14128077'(숫자 8자리), 없으면 ''"""
+    for m in WORK_ORDER.finditer(text or ""):
+        digits = m.group(1).translate(str.maketrans("OoIl|", "00111")).replace(" ", "")
+        if len(digits) == 8 and digits.isdigit():
+            return f"WO-{digits}"
+    return ""
 
 
 DOTTED_PREFIXES = ("4", "41", "44", "14", "11")       # 점선(......) 끝을 OCR이 숫자로 읽어 금액 앞에 붙은 글자
@@ -2646,7 +2684,8 @@ def analyze_receipt(original: Path, ocr_file: Path, ocr_text: str, cfg: dict, ho
     if fdate and fdate not in rec.dates:
         rec.dates.append(fdate)          # 촬영 날짜는 참고용 후보(영수증 날짜를 못 읽으면 대신 씀)
     rec.amounts = find_amounts(ocr_text)
-    rec.total = max(rec.amounts) if rec.amounts else 0
+    rec.total = pick_total(ocr_text, rec.amounts)
+    rec.work_order = find_work_order(ocr_text)
     text_c = compact(ocr_text)
     rec.category = detect_category(text_c, cfg["키워드"], cfg.get("분류_우선순위"))
     rec.hospital_key, rec.hospital_en = detect_hospital(text_c, hospitals)
@@ -3382,7 +3421,7 @@ def duplicate_count(rec: Receipt, receipts: list) -> int:
 LIST_HEADER = ["파일", "촬영 시각", "사용(O/X)", "날짜", "금액", "분류", "병원 영문", "병원 근거", "도시", "확인 필요",
                "OCR 앞부분", "[자동] 사용", "[자동] 날짜", "[자동] 금액", "[자동] 분류", "[자동] 병원 영문", "[자동] 도시",
                "날짜 후보", "금액 후보", "찾은 병원 글자", "사진 위치", "사업자번호", "가게 기억", "추가 Comment",
-               "함께 첨부", "붙는 영수증", "사진 회전"]
+               "함께 첨부", "붙는 영수증", "사진 회전", "WO 번호"]
 NOT_RECEIPT_NOTE = "영수증 아닌 것 같음(자동 제외)"
 NOT_RECEIPT_ASK_NOTE = "영수증 글자를 못 읽음: 필요한 사진이면 날짜·금액을 적어 주세요(자동 제외)"   # 처리할 달에 찍은 사진
 UNDATED_NOTE = "날짜 못 읽음: 영수증 날짜를 적어 주세요(자동 제외)"
@@ -3497,7 +3536,7 @@ def save_receipt_list(receipts: list, auto: dict, path: Path):
             " ".join(a.dates), " ".join(str(x) for x in a.amounts), a.hospital_key, str(r.original),
             r.biz_no, "O" if a.remembered else "", r.extra_comment,
             (", ".join(p.name for p in r.bundle) + f" | {r.bundle_note}") if r.bundle or r.bundle_note else "",
-            r.bundled_into, r.turn or "",
+            r.bundled_into, r.turn or "", r.work_order,
         ])
     write_csv(path, LIST_HEADER, rows)
 
@@ -3647,7 +3686,7 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
             pass
     memory = load_store_memory(memory_path)
     engine = []
-    counts = {"보정": 0, "나아짐": 0, "크게": 0, "크게 나아짐": 0, "금액 확인": 0, "분류": 0, "분류 찾음": 0, "회전": 0}
+    counts = {"보정": 0, "나아짐": 0, "크게": 0, "크게 나아짐": 0, "금액 확인": 0, "분류": 0, "분류 찾음": 0, "회전": 0, "WO": 0, "WO 찾음": 0}
     fixed_amounts = set()
     note = old_processed_note(cfg)
     if note:
@@ -3845,6 +3884,15 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
                 for again_text in again_texts:
                     if again_text.strip():
                         others.append(again_text)
+            # 손으로 적은 WO 번호(서비스 오더)를 못 읽은 이 달 영수증은 크게 다시 읽어 찾아 봄(결과는 기억해 둠)
+            if (cfg.get("Comment_WO_번호_넣기", True) and first_is_receipt and orig.name not in early_names
+                    and any(d.startswith(tm.prefix) for d in first.ocr_dates)
+                    and not any(find_work_order(t) for t in [text] + others)
+                    and not (toll_statement_info(text) or is_hipass_sheet(text) or mileage_form_info(text))):
+                counts["WO"] += 1
+                big = zoomed_text(orig, st, src, tag)
+                if big.strip() and big not in others and big != text:
+                    others.append(big)
             no_cat = no_cat and not any(text_category(t, cfg) for t in [text] + others)
             # 그래도 금액이나 날짜(또는 분류)를 못 읽었으면 보정(대비·선명하게)해서 한 번 더 읽음
             if use_pre and first_is_receipt and (missing or no_cat):
@@ -3874,6 +3922,8 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
             receipts.append(analyze())
             if cat_reread and auto[orig.name].category:
                 counts["분류 찾음"] += 1
+            if auto[orig.name].work_order and auto[orig.name].use:
+                counts["WO 찾음"] += 1
             if src is not None:
                 try:
                     src.unlink()
@@ -3895,6 +3945,9 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
             f"점선을 숫자로 읽은 금액을 바로잡은 사진 {len(fixed_amounts)}장")
     if counts["보정"]:
         log(f"   금액·날짜(또는 분류)를 못 읽어 보정해서 다시 읽은 영수증 {counts['보정']}장, 그중 더 잘 읽힌 것 {counts['나아짐']}장")
+    if counts["WO 찾음"] or counts["WO"]:
+        log(f"   영수증에 적힌 WO 번호를 찾은 이 달 영수증 {counts['WO 찾음']}장(Comment 맨 뒤에 넣음)"
+            + (f", 못 찾아 크게 다시 읽은 영수증 {counts['WO']}장" if counts["WO"] else ""))
     if counts["분류"]:
         log(f"   분류를 못 찾은 이 달 영수증 {counts['분류']}장을 다시 읽어 그중 {counts['분류 찾음']}장의 분류를 찾았습니다"
             + ("(못 찾은 것은 영수증 확인 창에서 분류를 골라 주세요)" if counts["분류 찾음"] < counts["분류"] else ""))
@@ -4011,6 +4064,9 @@ def texts_for(rec: Receipt, cfg: dict) -> dict:
     for name, t in (tmpl or {}).items():
         out[name] = fill_hospital(t, rec.hospital_en, bare=(name == "Comment"))
     extra = (getattr(rec, "extra_comment", "") or "").strip() if rec else ""
+    wo = (getattr(rec, "work_order", "") or "") if rec and cfg.get("Comment_WO_번호_넣기", True) else ""
+    if wo and not WORK_ORDER.search(extra):          # 영수증 확인 창에서 WO 번호를 직접 적었으면 그것만
+        extra = f"{wo} {extra}".strip()
     if extra:
         out["Comment"] = f"{out.get('Comment', '')} {extra}".strip()
     return out
@@ -8834,7 +8890,11 @@ class ReceiptReview:
         self.memo_entry.grid(row=r, column=1, sticky="ew", pady=(px(7), 0))
         self.memo_entry.bind("<KeyRelease>", lambda e: self.on_edit())
         r += 1
-        hint("서비스 오더 번호나 그 외 Comment에 들어갈 정보를 넣으세요. Concur의 Comment 맨 뒤에 붙습니다.")
+        hint("서비스 오더 번호(WO-숫자 8자리)나 그 외 Comment에 들어갈 정보를 넣으세요. Concur의 Comment 맨 뒤에 붙습니다. "
+             "영수증에서 읽은 WO 번호는 저절로 들어갑니다.")
+        self.wo_label = ttk.Label(right, text="", style="AccentText.TLabel", justify="left", wraplength=px(380))
+        auto_wrap(self.wo_label).grid(row=r, column=1, sticky="ew", pady=(px(2), 0))
+        r += 1
         label("확인할 것")
         self.issue_label = ttk.Label(right, text="", style="Warn.TLabel", justify="left", wraplength=px(380))
         auto_wrap(self.issue_label).grid(row=r, column=1, sticky="ew", pady=(px(9), 0))
@@ -8899,6 +8959,9 @@ class ReceiptReview:
         self.vars["hosp"].set(g("병원 영문"))
         self.vars["city"].set(g("도시") or self.DEFAULT_CITY_TEXT)
         self.vars["memo"].set(g("추가 Comment"))
+        wo = g("WO 번호")
+        self.wo_label.configure(text=(f"영수증에서 읽은 WO 번호: {wo} (틀렸으면 위 칸에 바른 번호를 적으세요)"
+                                      if wo and not WORK_ORDER.search(g("추가 Comment")) else ""))
         self.loading = False
         issue = g("확인 필요") or "없음"
         if g("가게 기억") == "O":
