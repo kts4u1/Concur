@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-02 할인 뺀 금액·WO 번호 Comment"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-02 하이패스 인쇄물 알아보기"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -3001,6 +3001,8 @@ TOLL_WORDS = ("hi-pass", "hipass", "하이패스", "선불", "통행", "톨게�
 
 
 TOLL_TOTAL_UNREAD = "사용내역 총액을 못 읽음: 금액을 적어 주세요"
+# 하이패스 영수증 인쇄물은 사용내역에 함께 첨부만 함(금액은 확인하지 않음). 같은 달 사용내역을 못 찾으면 붙일 곳이 없어 뺌
+HIPASS_SHEET_ALONE_NOTE = "하이패스 영수증 인쇄물: 같은 달 하이패스 사용내역에 함께 첨부할 사진(사용내역을 못 찾음)(자동 제외)"
 
 
 def toll_statement_info(text: str):
@@ -3014,20 +3016,29 @@ def toll_statement_info(text: str):
 
 
 def is_hipass_sheet(text: str) -> bool:
-    """하이패스 영수증 여러 장을 A4에 인쇄한 사진('영수증'이 두 번 이상, 영수증마다 '…원(카드)', 또는 아래 '총 N건' 합계).
-    톨게이트에서 받은 영수증 한 장은 아님."""
+    """하이패스 영수증 여러 장을 A4에 인쇄한 사진('영수증'이 두 번 이상, 영수증마다 '…원(카드)', 아래 '총 N건' 합계,
+    또는 영수증마다 찍힌 '하이패스는 빠르고 편리합니다'·'한국도로공사'가 여러 번). 톨게이트에서 받은 영수증 한 장은 아님."""
     info = hipass_sheet_info(text)
-    return bool(info) and (compact(text).count("영수증") >= 2 or len(info["amounts"]) >= 2 or bool(info["footer"]))
+    return bool(info) and (compact(text).count("영수증") >= 2 or len(info["amounts"]) >= 2 or bool(info["footer"])
+                           or info["repeated"])
+
+
+def hipass_repeated(t: str) -> bool:
+    """영수증마다 찍힌 글자가 여러 번 보임(인쇄물). 한 장짜리 영수증에도 '영업소'는 입구·출구로 두 번 있을 수 있음"""
+    return t.count("빠르고편리") >= 2 or t.count("한국도로공사") >= 2 or t.count("영업소") >= 4
 
 
 def hipass_sheet_info(text: str):
-    """하이패스 영수증 인쇄물이면 {'amounts': 영수증마다 금액, 'footer': (건수, 합계) 또는 None}, 아니면 None"""
+    """하이패스 영수증 인쇄물이면 {'amounts': 영수증마다 금액, 'footer': (건수, 합계) 또는 None, 'repeated': …}, 아니면 None.
+    '영수증' 글자를 못 읽어도 영수증마다 찍힌 글자가 여러 번 보이면 인쇄물(2026-12-02 IMG_5725: '금액 못 읽음'으로 떴음)"""
     t = compact(_fix_amount_text(text))
-    if "영수증" not in t or not ("하이패스" in t or "도로공사" in t or "통행료" in t):
+    repeated = hipass_repeated(t)
+    if not ("영수증" in t or repeated) or not ("하이패스" in t or "도로공사" in t or "통행료" in t):
         return None
     amounts = [int(a.replace(",", "")) for a in re.findall(r"(\d[\d,]{2,})원\(카드\)", t)]
     f = re.search(r"총(\d{1,3})건/?(\d[\d,]{2,})원", t)
-    return {"amounts": amounts, "footer": (int(f.group(1)), int(f.group(2).replace(",", ""))) if f else None}
+    return {"amounts": amounts, "footer": (int(f.group(1)), int(f.group(2).replace(",", ""))) if f else None,
+            "repeated": repeated}
 
 
 USAGE_DATETIME = re.compile(
@@ -3053,6 +3064,7 @@ def group_toll_bundles(receipts: list, tm, keywords=None, priority=None) -> int:
     in_month = lambda r: any(d.startswith(prefix) for d in (r.ocr_dates or r.dates[:1]))
     stmts = [(r, i) for r, i in ((r, toll_statement_info(r.ocr_text)) for r in receipts) if i and in_month(r)]
     if not stmts:
+        set_aside_lone_sheets(receipts)
         return 0
     stmt_ids = {id(r) for r, _ in stmts}
     sheets = [(r, i) for r, i in ((r, hipass_sheet_info(r.ocr_text)) for r in receipts if id(r) not in stmt_ids) if i]
@@ -3100,7 +3112,16 @@ def group_toll_bundles(receipts: list, tm, keywords=None, priority=None) -> int:
         if not known:                                    # 총액을 못 읽으면 금액을 비워 두고 사용자에게 물음
             s.total, s.amounts = 0, [a for a in s.amounts if a]
             s.bundle_issue = TOLL_TOTAL_UNREAD
+    set_aside_lone_sheets(receipts)
     return len(stmts)
+
+
+def set_aside_lone_sheets(receipts: list):
+    """붙일 사용내역이 없는 하이패스 영수증 인쇄물은 경비로 만들지 않음(금액 0원 경비가 되거나 '금액 못 읽음'으로 뜨지 않게).
+    사용자(2026-12-02): "이 영수증은 금액을 못 읽어도 괜찮아, 나중에 Toll 쪽에 영수증 첨부만 할 거야"."""
+    for r in receipts:
+        if r.use and not r.bundled_into and is_hipass_sheet(r.ocr_text) and not toll_statement_info(r.ocr_text):
+            r.use, r.skip_reason, r.total = False, HIPASS_SHEET_ALONE_NOTE, 0
 
 
 # ---------- 마일리지: 차량 유지비 보조금 신청서 + 계기판(주행거리) 사진 (2026-11-15 사용자 설명) ----------
@@ -3398,7 +3419,7 @@ def receipt_issues(rec: Receipt, receipts: list) -> list:
         return issues
     if not rec.date_from_ocr and "날짜" not in rec.edited:
         issues.append("날짜 못 읽음(촬영 날짜 사용)")
-    if not rec.total:
+    if not rec.total and not is_hipass_sheet(rec.ocr_text):     # 하이패스 인쇄물은 금액을 넣지 않음(첨부만)
         issues.append("금액 못 읽음")
     if not rec.category:
         issues.append("분류 없음")

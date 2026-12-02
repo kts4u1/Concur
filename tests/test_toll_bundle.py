@@ -90,11 +90,13 @@ def test_sheet_amounts_not_compared():
     assert [p.name for p in stmt.bundle] == ["B.jpg"] and wrong.total == 0
 
 
-def test_sheets_alone_are_left_as_before():
+def test_sheets_alone_are_not_expenses():
+    """붙일 사용내역이 없는 인쇄물은 경비로 만들지 않음(2026-12-02 사용자: 금액은 확인하지 말고 Toll에 첨부만)"""
     rs = [make("A.jpg", SHEET1, datetime(2026, 11, 15)), make("B.jpg", SHEET2, datetime(2026, 11, 15))]
     for r in rs:
         ca.place_in_month(r, OCT)
-    assert ca.group_toll_bundles(rs, OCT) == 0 and all(r.use and not r.bundled_into for r in rs)
+    assert ca.group_toll_bundles(rs, OCT) == 0 and not any(r.bundled_into for r in rs)
+    assert all(not r.use and r.skip_reason == ca.HIPASS_SHEET_ALONE_NOTE and ca.receipt_issues(r, rs) == [] for r in rs)
 
 
 def test_upload_files_in_order(tmp_path):

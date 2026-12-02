@@ -83,13 +83,15 @@ def test_small_text_read_again_bigger(tmp_path, monkeypatch):
     monkeypatch.setattr(ca, "WindowsOcr", FakeOcr)
     FakeOcr.zoom_calls = 0
     cfg = ca.default_settings()
-    cfg.update({"영수증_원본_폴더": str(src), "영수증_보정_사용": False})        # 보정을 꺼도 크게 읽기는 함
+    cfg.update({"영수증_원본_폴더": str(src), "영수증_보정_사용": False,         # 보정을 꺼도 크게 읽기는 함
+                "Comment_WO_번호_넣기": False})                                # 작은 글자 때문에 다시 읽는지만 봄
     results = tmp_path / "결과"
     results.mkdir()
     lines = []
     recs = {r.original.name: r for r in ca.build_receipts(cfg, ca.TargetMonth(2026, 10), [], results, tmp_path / "w", lines.append)}
     sheet = recs["IMG_5651.JPG"]
-    assert sheet.use and sheet.main_date == "2026-10-01"                         # 2026-11-15가 아님(크게 읽은 날짜)
+    assert sheet.main_date == "2026-10-01"                                       # 2026-11-15가 아님(크게 읽은 날짜)
+    assert not sheet.use and sheet.skip_reason == ca.HIPASS_SHEET_ALONE_NOTE    # 붙일 사용내역이 없는 인쇄물(2026-12-02)
     assert sheet.total == 0 and sheet.amounts == []        # 인쇄물은 금액을 넣지 않음(118,100·4,700 모두, 2026-11-17)
     assert recs["IMG_5652.JPG"].main_date == "2026-10-07"
     assert FakeOcr.zoom_calls == 1                                              # 잘 읽힌 사진은 다시 읽지 않음
