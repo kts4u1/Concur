@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-11-20 분류 못 찾은 영수증 다시 읽기"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-02 옆으로 찍힌 사진 돌려 읽기"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -1922,6 +1922,63 @@ def remove_dot_leaders(image):
 DOTLESS_VERSION = 2
 
 
+# 옆으로(거꾸로) 찍힌 사진을 바로 세우려면 시계 방향으로 몇 도 돌려야 하는지(사진 경로 → 90·180·270).
+# build_receipts가 채우고, Concur에 올릴 사본(prepare_upload_path)이 이 각도로 돌려서 올립니다.
+PHOTO_TURNS: dict = {}
+TURN_ANGLES = (90, 270, 180)
+
+
+def turn_image(img, angle: int):
+    """OpenCV 사진을 시계 방향으로 angle도(90·180·270) 돌림"""
+    cv2, _ = _cv2()
+    codes = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
+    return cv2.rotate(img, codes[angle]) if angle in codes else img
+
+
+def rotated_copy(original: Path, angle: int, work_dir: Path):
+    """사진을 시계 방향으로 angle도 돌린 임시 사본(jpg). 읽지 못하면 None.
+    휴대폰을 책상 위에 눕혀 찍으면 휴대폰이 방향을 잘못 알아 사진이 옆으로 저장되는데(2026-12-02 하이패스 영수증 인쇄물),
+    Windows OCR은 옆으로 누운 글자를 못 읽음."""
+    cv2, _ = _cv2()
+    img = imread_unicode(original)
+    if img is None:
+        return None
+    work_dir.mkdir(parents=True, exist_ok=True)
+    out = work_dir / f"turn{angle}_{original.stem}.jpg"
+    return out if imwrite_unicode(out, turn_image(img, angle), ".jpg", [cv2.IMWRITE_JPEG_QUALITY, 95]) else None
+
+
+def hangul_count(text: str) -> int:
+    return len(re.findall(r"[가-힣]", text or ""))
+
+
+def read_quality(rec, text: str, cfg: dict) -> int:
+    """돌린 사진 중 어느 쪽이 바로 선 것인지 고를 때: 읽어 낸 정보(날짜·금액·분류) > 영수증 글자 > 한글 글자 수"""
+    return info_score(rec) * 4 + min(receipt_word_hits(text, cfg), 5) * 2 + min(hangul_count(text) // 15, 4)
+
+
+def looks_like_paper(path: Path) -> bool:
+    """사진에 흰 종이가 크게 보이는지(영수증·서류 사진). 글자를 거의 못 읽은 풍경 사진까지 돌려 읽지 않으려고."""
+    try:
+        cv2, _ = _cv2()
+        img = imread_unicode(path)
+    except Exception:
+        return False
+    if img is None or not img.size:
+        return False
+    scale = 200 / max(img.shape[:2])
+    small = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else img
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    paper = (hsv[..., 2] >= 140) & (hsv[..., 1] <= 50)
+    return float(paper.mean()) >= 0.2
+
+
+def looks_like_text_photo(text: str) -> bool:
+    """글자를 꽤 읽었는지(풍경 사진이 아니라 글자가 작은 서류 사진일 수 있음 → 크게 다시 읽어 봄)"""
+    t = compact(text)
+    return len(t) >= 30 or len(re.findall(r"\d", t)) >= 10
+
+
 def make_dotless_copy(original: Path, work_dir: Path, log=None):
     """점선을 지운 임시 사본(jpg). 점선이 없거나 읽지 못하면 None"""
     cv2, _ = _cv2()
@@ -2146,6 +2203,7 @@ class Receipt:
     new_kind: str = ""                              # 카드 경비가 없으면 Concur에 새로 만들 경비(톨게이트·마일리지)
     stay_in: str = ""                               # 인보이스의 입실일(ISO) — 숙박 Date Range는 이날부터 1박
     vendor: str = ""                                # 가게 이름(상호·가맹점명) — 직접 만드는 숙박 경비의 Vendor Name
+    turn: int = 0                                   # 옆으로(거꾸로) 찍힌 사진: 시계 방향으로 돌려 읽은 각도(90·180·270)
 
     @property
     def main_date(self) -> str:
@@ -3324,7 +3382,7 @@ def duplicate_count(rec: Receipt, receipts: list) -> int:
 LIST_HEADER = ["파일", "촬영 시각", "사용(O/X)", "날짜", "금액", "분류", "병원 영문", "병원 근거", "도시", "확인 필요",
                "OCR 앞부분", "[자동] 사용", "[자동] 날짜", "[자동] 금액", "[자동] 분류", "[자동] 병원 영문", "[자동] 도시",
                "날짜 후보", "금액 후보", "찾은 병원 글자", "사진 위치", "사업자번호", "가게 기억", "추가 Comment",
-               "함께 첨부", "붙는 영수증"]
+               "함께 첨부", "붙는 영수증", "사진 회전"]
 NOT_RECEIPT_NOTE = "영수증 아닌 것 같음(자동 제외)"
 NOT_RECEIPT_ASK_NOTE = "영수증 글자를 못 읽음: 필요한 사진이면 날짜·금액을 적어 주세요(자동 제외)"   # 처리할 달에 찍은 사진
 UNDATED_NOTE = "날짜 못 읽음: 영수증 날짜를 적어 주세요(자동 제외)"
@@ -3439,7 +3497,7 @@ def save_receipt_list(receipts: list, auto: dict, path: Path):
             " ".join(a.dates), " ".join(str(x) for x in a.amounts), a.hospital_key, str(r.original),
             r.biz_no, "O" if a.remembered else "", r.extra_comment,
             (", ".join(p.name for p in r.bundle) + f" | {r.bundle_note}") if r.bundle or r.bundle_note else "",
-            r.bundled_into,
+            r.bundled_into, r.turn or "",
         ])
     write_csv(path, LIST_HEADER, rows)
 
@@ -3510,8 +3568,14 @@ def find_receipt_photo(row: dict, cfg: dict, index: dict = None):
     return index.get(str(row.get("파일") or ""))
 
 
-def load_preview_image(path: Path, max_w: int, max_h: int):
-    """사진을 미리보기 크기로 읽습니다(회전 정보 반영, HEIC 포함) → PIL 이미지"""
+def row_turn(row: dict) -> int:
+    """영수증 목록 한 줄의 '사진 회전'(옆으로 찍힌 사진을 바로 세울 각도)"""
+    text = str(row.get("사진 회전") or "").strip()
+    return int(text) if text in ("90", "180", "270") else 0
+
+
+def load_preview_image(path: Path, max_w: int, max_h: int, turn: int = 0):
+    """사진을 미리보기 크기로 읽습니다(회전 정보 반영, HEIC 포함, 옆으로 찍힌 사진은 turn도만큼 시계 방향으로) → PIL 이미지"""
     from PIL import Image, ImageOps
     if path.suffix.lower() in HEIC_EXTENSIONS:
         _register_heif()
@@ -3522,6 +3586,8 @@ def load_preview_image(path: Path, max_w: int, max_h: int):
             pass
         im = ImageOps.exif_transpose(im)
         im = im.convert("RGB")
+        if turn in (90, 180, 270):
+            im = im.rotate(-turn, expand=True)              # PIL은 시계 반대 방향이 +
         im.thumbnail((max_w, max_h))
         return im
 
@@ -3581,7 +3647,7 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
             pass
     memory = load_store_memory(memory_path)
     engine = []
-    counts = {"보정": 0, "나아짐": 0, "크게": 0, "크게 나아짐": 0, "금액 확인": 0, "분류": 0, "분류 찾음": 0}
+    counts = {"보정": 0, "나아짐": 0, "크게": 0, "크게 나아짐": 0, "금액 확인": 0, "분류": 0, "분류 찾음": 0, "회전": 0}
     fixed_amounts = set()
     note = old_processed_note(cfg)
     if note:
@@ -3606,29 +3672,57 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
             engine.append(WindowsOcr(work_dir))
         return engine[0]
 
-    def zoomed_text(orig: Path, st) -> str:
-        """작은 글자를 크게 다시 읽은 글자(결과는 '파일이름#크게'로 기억)"""
-        key = orig.name + "#크게"
+    def cached(key: str, st):
+        c = cache.get(key)
+        if c and c.get("size") == st.st_size and c.get("mtime") == int(st.st_mtime) and "text" in c:
+            return c["text"]
+        return None
+
+    def turned_text(orig: Path, st, angle: int) -> str:
+        """시계 방향으로 angle도 돌려 읽은 글자(결과는 '파일이름#회전90'으로 기억, 돌린 사본은 바로 지움)"""
+        key = f"{orig.name}#회전{angle}"
+        hit = cached(key, st)
+        if hit is not None:
+            return hit
+        try:
+            copy = rotated_copy(orig, angle, work_dir)
+        except Exception as e:
+            log(f"   사진 돌리기 실패: {orig.name} ({e})")
+            copy = None
+        if copy is None:
+            cache[key] = {"size": st.st_size, "mtime": int(st.st_mtime), "text": ""}
+            return ""
+        try:
+            return read_text(copy, st, key)
+        finally:
+            try:
+                copy.unlink()
+            except OSError:
+                pass
+
+    def zoomed_text(orig: Path, st, src: Path = None, tag: str = "") -> str:
+        """작은 글자를 크게 다시 읽은 글자(결과는 '파일이름#크게'로 기억). src: 돌려 세운 사본, tag: '@90' 같은 각도 표시"""
+        key = orig.name + "#크게" + tag
         c = cache.get(key)
         if c and c.get("size") == st.st_size and c.get("mtime") == int(st.st_mtime) and "text" in c:
             return c["text"]
         reader = getattr(ocr_engine(), "read_zoomed", None)
         try:
-            text = reader(orig) if reader else ""
+            text = reader(src or orig) if reader else ""
         except Exception as e:
             log(f"   크게 읽기 실패: {orig.name} ({e})")
             text = ""
         cache[key] = {"size": st.st_size, "mtime": int(st.st_mtime), "text": text}
         return text
 
-    def dotless_text(orig: Path, st) -> str:
+    def dotless_text(orig: Path, st, src: Path = None, tag: str = "") -> str:
         """점선을 지운 사본으로 다시 읽은 글자(결과는 '파일이름#점선'으로 기억, 사본은 바로 지움)"""
-        key = orig.name + f"#점선{DOTLESS_VERSION}"     # 점선 지우는 방법을 고치면 판을 올려 예전 결과(빈 글자)를 다시 읽음
+        key = orig.name + f"#점선{DOTLESS_VERSION}" + tag   # 점선 지우는 방법을 고치면 판을 올려 예전 결과(빈 글자)를 다시 읽음
         c = cache.get(key)
         if c and c.get("size") == st.st_size and c.get("mtime") == int(st.st_mtime) and "text" in c:
             return c["text"]
         try:
-            copy = make_dotless_copy(orig, work_dir, log)
+            copy = make_dotless_copy(src or orig, work_dir, log)
         except Exception as e:
             log(f"   점선 지우기 실패: {orig.name} ({e})")
             copy = None
@@ -3648,13 +3742,13 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
         cache[key] = {"size": st.st_size, "mtime": int(st.st_mtime), "text": text}
         return text
 
-    def enhanced_text(orig: Path, st) -> str:
+    def enhanced_text(orig: Path, st, src: Path = None, tag: str = "") -> str:
         """보정 사본으로 다시 읽은 글자(결과는 기억해 두고, 보정 사본은 바로 지움)"""
-        key = orig.name + "#보정"
+        key = orig.name + "#보정" + tag
         c = cache.get(key)
         if c and c.get("size") == st.st_size and c.get("mtime") == int(st.st_mtime) and "text" in c:
             return c["text"]
-        copy = make_enhanced_copy(cfg, orig, work_dir, log)
+        copy = make_enhanced_copy(cfg, src or orig, work_dir, log)
         if copy is None:
             return ""
         try:
@@ -3664,6 +3758,21 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
                 copy.unlink()
             except OSError:
                 pass
+
+    def best_turn(orig: Path, st, text: str, first, taken):
+        """옆으로(거꾸로) 찍힌 사진: 시계 방향으로 90·270(그래도 안 되면 180)도 돌려 읽어 가장 잘 읽힌 쪽 → (각도, 글자)"""
+        base = read_quality(first, text, cfg)
+        best_angle, best_text, best_q = 0, text, base
+        for angle in TURN_ANGLES:
+            if angle == 180 and best_q >= base + 3:         # 옆으로 돌려 읽혔으면 거꾸로는 안 봄
+                break
+            t = turned_text(orig, st, angle)
+            if not t.strip():
+                continue
+            q = read_quality(analyze_receipt(orig, orig, t, cfg, hospitals, taken), t, cfg)
+            if q > best_q:
+                best_angle, best_text, best_q = angle, t, q
+        return (best_angle, best_text) if best_angle and best_q >= base + 3 else (0, text)
 
     auto, receipts, early_names = {}, [], set()
     try:
@@ -3675,6 +3784,26 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
                     continue
                 early_names.add(orig.name)
             first = analyze_receipt(orig, orig, text, cfg, hospitals, taken)
+            # 옆으로(거꾸로) 찍힌 사진: 날짜·분류·영수증 글자를 거의 못 읽었으면 돌려서 읽어 봄.
+            # 휴대폰을 책상 위에 눕혀 찍으면 사진이 옆으로 저장되고, Windows OCR은 누운 글자를 못 읽음(2026-12-02 사용자 화면)
+            turn, src, tag = 0, None, ""
+            if (orig.name not in early_names and not first.date_from_ocr and not first.category
+                    and receipt_word_hits(text, cfg) < 2
+                    and (len(compact(text)) >= 8 or cached(f"{orig.name}#회전90", st) is not None
+                         or looks_like_paper(orig))):
+                turn, turned = best_turn(orig, st, text, first, taken)
+                if turn:
+                    counts["회전"] += 1
+                    text, tag = turned, f"@{turn}"
+                    first = analyze_receipt(orig, orig, text, cfg, hospitals, taken)
+                    try:
+                        src = rotated_copy(orig, turn, work_dir)   # 크게·보정해서 다시 읽을 때도 바로 세운 사진으로
+                    except Exception:
+                        src = None
+            if turn:
+                PHOTO_TURNS[str(orig)] = turn
+            else:
+                PHOTO_TURNS.pop(str(orig), None)
             first_is_receipt = first.is_receipt
             others = []                                     # 고르지 않은 다른 읽기(주소처럼 작은 글자는 여기에만 있을 수 있음)
             best = info_score(first)
@@ -3687,11 +3816,13 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
             cat_reread = no_cat
             if no_cat:
                 counts["분류"] += 1
-            # 날짜나 금액을 못 읽은 영수증(또는 영수증 글자가 보이는 사진)은 줄이지 않고 크게 다시 읽음
-            big_read = missing and (first_is_receipt or receipt_word_hits(text, cfg) or is_stay_invoice(text))
+            # 날짜나 금액을 못 읽은 영수증(또는 영수증 글자가 보이는 사진, 글자를 꽤 읽은 사진)은 줄이지 않고 크게 다시 읽음
+            # (2026-12-02: 멀리서 찍은 하이패스 사용내역은 글자가 작아 깨져 영수증 글자도 못 찾았음)
+            big_read = missing and (first_is_receipt or receipt_word_hits(text, cfg) or is_stay_invoice(text)
+                                    or looks_like_text_photo(text) or bool(turn))
             if big_read:
                 counts["크게"] += 1
-                big = zoomed_text(orig, st)
+                big = zoomed_text(orig, st, src, tag)
                 if big.strip():
                     again = analyze_receipt(orig, orig, big, cfg, hospitals, taken)
                     if info_score(again) > best:
@@ -3704,12 +3835,13 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
                     else:
                         others.append(big)
             elif no_cat:                                    # 날짜·금액은 원래 읽은 그대로 두고, 분류만 크게 읽은 글자에서 찾음
-                big = zoomed_text(orig, st)
+                big = zoomed_text(orig, st, src, tag)
                 if big.strip():
                     others.append(big)
             if not big_read and first_is_receipt and amount_suspect(first, cfg) and orig.name not in early_names:
                 counts["금액 확인"] += 1                 # 주차 411,400원처럼 잘못 읽은 듯한 금액은 다시 읽어 맞춰 봄
-                again_texts = [dotless_text(orig, st)] + ([] if no_cat else [zoomed_text(orig, st)])   # 점선을 지운 사진 → 크게
+                again_texts = ([dotless_text(orig, st, src, tag)]                  # 점선을 지운 사진 → 크게
+                               + ([] if no_cat else [zoomed_text(orig, st, src, tag)]))
                 for again_text in again_texts:
                     if again_text.strip():
                         others.append(again_text)
@@ -3717,7 +3849,7 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
             # 그래도 금액이나 날짜(또는 분류)를 못 읽었으면 보정(대비·선명하게)해서 한 번 더 읽음
             if use_pre and first_is_receipt and (missing or no_cat):
                 counts["보정"] += 1
-                better = enhanced_text(orig, st)
+                better = enhanced_text(orig, st, src, tag)
                 if (better.strip() and missing                # 분류만 찾을 때는 날짜·금액을 원래 읽은 그대로 둠
                         and info_score(analyze_receipt(orig, orig, better, cfg, hospitals, taken)) > best):
                     others.append(text)
@@ -3728,6 +3860,7 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
 
             def analyze():
                 r = analyze_receipt(orig, ocr_file, text, cfg, hospitals, taken)
+                r.turn = turn
                 if first_is_receipt and not r.is_receipt:
                     r.is_receipt = True
                 fill_from_other_reads(r, others, cfg, hospitals)
@@ -3741,8 +3874,20 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
             receipts.append(analyze())
             if cat_reread and auto[orig.name].category:
                 counts["분류 찾음"] += 1
+            if src is not None:
+                try:
+                    src.unlink()
+                except OSError:
+                    pass
     finally:
         _save_json(cache_path, cache)       # 중간에 멈춰도 읽은 결과는 남김
+        for leftover in (work_dir.glob("turn*_*.jpg") if work_dir.is_dir() else []):
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
+    if counts["회전"]:
+        log(f"   옆으로(거꾸로) 찍힌 사진 {counts['회전']}장을 돌려서 읽었습니다(Concur에도 바로 세워 올림)")
     if counts["크게"]:
         log(f"   금액·날짜를 못 읽어 작은 글자를 크게 다시 읽은 사진 {counts['크게']}장, 그중 더 잘 읽힌 것 {counts['크게 나아짐']}장")
     if counts["금액 확인"] or fixed_amounts:
@@ -3896,7 +4041,8 @@ def prepare_upload_path(src: Path, cfg: dict, work_dir: Path, tag: str = "") -> 
     같은 사진 한 장으로 알고 다시 골라 Car mileage에 같은 사진이 두 번·순서가 바뀌어 붙었음(2026-11-17 22:40 실행)."""
     cv2, _ = _cv2()
     limit = float(cfg.get("업로드_최대_MB", 5)) * 1024 * 1024
-    must_convert = src.suffix.lower() in HEIC_EXTENSIONS     # Concur가 HEIC를 못 받을 수 있음
+    turn = PHOTO_TURNS.get(str(src), 0)                      # 옆으로 찍힌 사진은 바로 세워 올림
+    must_convert = src.suffix.lower() in HEIC_EXTENSIONS or bool(turn)     # Concur가 HEIC를 못 받을 수 있음
     stem = f"{src.stem}_{tag}_업로드용" if tag else f"{src.stem}_업로드용"
     if not must_convert and src.stat().st_size <= limit:
         if not tag:
@@ -3910,6 +4056,7 @@ def prepare_upload_path(src: Path, cfg: dict, work_dir: Path, tag: str = "") -> 
         if must_convert:
             raise RuntimeError(f"HEIC 사진을 JPEG로 바꾸지 못했습니다: {src.name}")
         return src
+    img = turn_image(img, turn)
     work_dir.mkdir(parents=True, exist_ok=True)
     out = work_dir / f"{stem}.jpg"
     scale, quality = 1.0, 90
@@ -8773,11 +8920,12 @@ class ReceiptReview:
         if path is None:
             self.photo.configure(image="", text="사진 파일을 찾지 못했습니다.\n(영수증 폴더에서 옮기거나 지웠을 수 있습니다)")
             return
-        key = str(path)
+        turn = row_turn(row)
+        key = f"{path}@{turn}"
         if key not in self.images:
             try:
                 from PIL import ImageTk
-                self.images[key] = ImageTk.PhotoImage(load_preview_image(path, *self.preview_size), master=self.win)
+                self.images[key] = ImageTk.PhotoImage(load_preview_image(path, *self.preview_size, turn), master=self.win)
             except ImportError:
                 self.photo.configure(image="", text="사진 미리보기에는 Pillow가 필요합니다.\n[사진 크게 보기]로 여세요.")
                 return
@@ -8789,7 +8937,14 @@ class ReceiptReview:
     def open_photo(self):
         if self.current is None:
             return
-        path = self.photo_path(self.rows[self.current])
+        row = self.rows[self.current]
+        path = self.photo_path(row)
+        if path is not None and row_turn(row):          # 옆으로 찍힌 사진은 바로 세운 사본으로 엶
+            try:
+                import tempfile
+                path = rotated_copy(path, row_turn(row), Path(tempfile.gettempdir()) / "concur_auto_preview") or path
+            except Exception:
+                pass
         if path is not None:
             open_path(path)
 

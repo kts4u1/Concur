@@ -224,6 +224,8 @@ def test_photo_is_read_as_is_and_only_unreadable_receipts_are_corrected(tmp_path
     src.mkdir()
     for name in ("2026-10-05_090000.jpg", "2026-10-06_090000.jpg", "2026-10-07_090000.jpg"):
         _jpeg(src / name, size=(30, 30))
+    from PIL import Image
+    Image.new("RGB", (30, 30), (40, 120, 40)).save(src / "2026-10-07_090000.jpg")   # 풍경(흰 종이 아님) → 돌려 읽지 않음
     texts = {"2026-10-05_090000.jpg": "2026.10.05 주차 합계 3,000 카드",  # 잘 읽힘(분류까지) → 보정 안 함
              "2026-10-06_090000.jpg": "합계 카드 결제",                   # 금액·날짜를 못 읽음 → 보정해서 다시
              "pre_2026-10-06_090000.jpg": "2026.10.06 합계 4,500 카드",
