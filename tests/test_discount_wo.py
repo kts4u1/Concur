@@ -158,3 +158,66 @@ def test_discount_found_in_zoomed_read(tmp_path, monkeypatch):
     rec = recs[0]
     assert rec.total == 1500 and rec.work_order == "WO-10203040"     # 예전: 6,500
     assert rec.main_date == "2026-11-13" and rec.category == "주차"
+
+
+# ---------- 2026-12-02 세 번째 화면: 손글씨 WO 번호가 하나도 안 들어감(한국어 인식이 영어·숫자 손글씨를 못 읽음) ----------
+
+def test_work_order_loose_forms():
+    assert ca.find_work_order("가나의원 W0-l02O3O4O\n카드승인전표 인터넷 재발급용") == "WO-10203040"
+    assert ca.find_work_order("써0-10203040\n카드승인전표") == "WO-10203040"          # W를 한글로 읽음
+    assert ca.find_work_order("VV0 - 1020 3040\n매출전표") == "WO-10203040"
+    assert ca.find_work_order("wo-1020304/\n매출전표") == "WO-10203041"              # 손글씨 1을 /로 읽음
+    assert ca.find_work_order("매출전표\n승인번호: 00006728") == ""                   # 승인번호(붙임표 없음)
+    assert ca.find_work_order("발행 -20261119\n합계 1,500") == ""                     # 날짜
+    lines = "\n".join(["매출전표", "주차장", "a", "b", "c", "d", "번호 X-10203040"])
+    assert ca.find_work_order(lines) == ""                                          # 맨 위가 아닌 줄의 느슨한 모양은 안 봄
+
+
+def _wo_build(tmp_path, monkeypatch, english, has_english=True):
+    src = tmp_path / "src"
+    src.mkdir(exist_ok=True)
+    name = "2026-11-19_141621.jpg"
+    (src / name).write_bytes(b"x")
+    no_wo = PARKING.replace("WO-10203040\n", "/쇼60/名\n").replace("13", "19")
+    reads = []
+
+    class FakeOcr:
+        def __init__(self, temp_dir):
+            self.has_english = has_english
+
+        def read(self, path):
+            return no_wo
+
+        def read_zoomed(self, path):
+            reads.append("zoom")
+            return no_wo
+
+        def read_english(self, path, zoom=False):
+            reads.append("en-zoom" if zoom else "en")
+            return english.get(zoom, "")
+
+    monkeypatch.setattr(ca, "WindowsOcr", FakeOcr)
+    cfg = ca.default_settings()
+    cfg.update({"영수증_원본_폴더": str(src), "영수증_보정_사용": False})
+    results = tmp_path / "결과"
+    results.mkdir(exist_ok=True)
+    lines = []
+    recs = ca.build_receipts(cfg, ca.TargetMonth(2026, 11), [], results, tmp_path / "w", lines.append)
+    return recs[0], reads, lines, cfg
+
+
+def test_work_order_read_by_english_ocr(tmp_path, monkeypatch):
+    english = {False: "Ohl*X ^ KI 2 % .. 1,500", True: "Wo - 10203040\nI'll <ÄÄ 1,500"}
+    rec, reads, lines, cfg = _wo_build(tmp_path, monkeypatch, english)
+    assert rec.work_order == "WO-10203040"                       # 예전: 한국어 인식만 해서 못 찾음
+    assert reads == ["zoom", "en", "en-zoom"]                    # 크게 → 영어 → 영어 크게
+    assert ca.texts_for(rec, cfg)["Comment"].endswith(" WO-10203040")
+    assert any("영어 글자 인식으로 찾은 것 1장" in l for l in lines)
+    rec2, reads2, _, _ = _wo_build(tmp_path, monkeypatch, english)   # 두 번째 실행은 기억해 둔 글자를 씀
+    assert rec2.work_order == "WO-10203040" and reads2 == []
+
+
+def test_no_english_ocr_is_reported(tmp_path, monkeypatch):
+    rec, reads, lines, _ = _wo_build(tmp_path, monkeypatch, {True: "WO-10203040"}, has_english=False)
+    assert rec.work_order == "" and "en" not in reads
+    assert any("영어 글자 인식(OCR)이 이 PC에 없어" in l for l in lines)

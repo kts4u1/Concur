@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-02 카드 경비에 넣기·개인 경비"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-02 WO 번호 영어로 읽기"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -2100,6 +2100,46 @@ class WindowsOcr:
         self.max_dim = int(OcrEngine.max_image_dimension)
         self.temp_dir = temp_dir
         temp_dir.mkdir(parents=True, exist_ok=True)
+        self._en = None                                   # 영어 글자 인식(손글씨 WO 번호용, 처음 쓸 때 만듦)
+
+    def english_engine(self):
+        """영어 글자 인식 엔진(없으면 None). 한국어 엔진은 영어·숫자 손글씨(WO-12345678)를 한글로 잘못 읽음
+        (2026-11-20 'wo-1526…' → '/쇼60/名', 2026-12-02 WO 번호가 하나도 안 들어감)."""
+        if self._en is None:
+            self._en = False
+            try:
+                from winrt.windows.globalization import Language
+                from winrt.windows.media.ocr import OcrEngine
+                for tag in ("en-US", "en-GB", "en"):
+                    lang = Language(tag)
+                    if OcrEngine.is_language_supported(lang):
+                        self._en = OcrEngine.try_create_from_language(lang) or False
+                        if self._en:
+                            break
+            except Exception:
+                self._en = False
+        return self._en or None
+
+    @property
+    def has_english(self) -> bool:
+        return self.english_engine() is not None
+
+    def read_english(self, path: Path, zoom: bool = False) -> str:
+        """영어 글자 인식으로 읽기(WO 번호 찾기용). zoom이면 조각내 크게. 영어 OCR이 없으면 ''"""
+        engine = self.english_engine()
+        if engine is None:
+            return ""
+        if zoom:
+            return self.read_zoomed(path, engine=engine)
+        src, temp = self._fit_size(path)
+        try:
+            return asyncio.run(self._read(src, engine))
+        finally:
+            if temp:
+                try:
+                    src.unlink()
+                except OSError:
+                    pass
 
     def _fit_size(self, path: Path) -> tuple:
         """OCR용 임시 사본(jpg): 사진 회전 정보를 반영하고, heic는 Windows가 못 읽을 수 있어서 바꿉니다.
@@ -2119,7 +2159,7 @@ class WindowsOcr:
         imwrite_unicode(tmp, img, ".jpg", [cv2.IMWRITE_JPEG_QUALITY, 95])
         return tmp, True
 
-    async def _read(self, path: Path) -> str:
+    async def _read(self, path: Path, engine=None) -> str:
         from winrt.windows.graphics.imaging import BitmapDecoder
         from winrt.windows.storage import FileAccessMode, StorageFile
         file = await StorageFile.get_file_from_path_async(str(path.resolve()))
@@ -2127,14 +2167,14 @@ class WindowsOcr:
         try:
             decoder = await BitmapDecoder.create_async(stream)
             bitmap = await decoder.get_software_bitmap_async()
-            result = await self.engine.recognize_async(bitmap)
+            result = await (engine or self.engine).recognize_async(bitmap)
             return "\n".join(line.text for line in result.lines)
         finally:
             close = getattr(stream, "close", None)
             if close:
                 close()
 
-    def read_zoomed(self, path: Path, zoom: float = 1.5) -> str:
+    def read_zoomed(self, path: Path, zoom: float = 1.5, engine=None) -> str:
         """작은 글자를 크게 읽기: 사진을 줄이지 않고 조각으로 나눠 zoom배로 키운 뒤 조각마다 읽어 이어 붙입니다.
         (Windows OCR은 큰 사진을 한 번에 못 읽어 보통은 줄여서 읽는데, 영수증 여러 장을 한 장에 찍은 사진은
         줄이면 글자가 너무 작아져 틀리게 읽힘)"""
@@ -2151,7 +2191,7 @@ class WindowsOcr:
             tmp = self.temp_dir / f"ocr_{path.stem}_{i}.jpg"
             imwrite_unicode(tmp, piece, ".jpg", [cv2.IMWRITE_JPEG_QUALITY, 95])
             try:
-                parts.append(asyncio.run(self._read(tmp)))
+                parts.append(asyncio.run(self._read(tmp) if engine is None else self._read(tmp, engine)))
             finally:
                 try:
                     tmp.unlink()
@@ -2443,12 +2483,28 @@ def better_total_from_reads(rec, texts: list) -> bool:
     return False
 
 
+# 손글씨 WO를 W·O로 못 읽어도(VV0, \/\/O, WD, 써 …) 맨 위 몇 줄의 '글자 1~3개 - 숫자 8자리'는 WO 번호로 봄
+WORK_ORDER_LOOSE = re.compile(r"(?<![\d\w-])\S{1,3}\s*[-–—~_=]\s*([\dOoIl|/](?:\s?[\dOoIl|/]){7})(?![\dOoIl|/])")
+WO_DIGIT_FIX = str.maketrans("OoIl|/", "001111")
+
+
+def _wo_digits(raw: str) -> str:
+    digits = raw.translate(WO_DIGIT_FIX).replace(" ", "")
+    return digits if len(digits) == 8 and digits.isdigit() else ""
+
+
 def find_work_order(text: str) -> str:
     """영수증에 적힌 서비스 오더 번호 → 'WO-12345678'(숫자 8자리), 없으면 ''"""
     for m in WORK_ORDER.finditer(text or ""):
-        digits = m.group(1).translate(str.maketrans("OoIl|", "00111")).replace(" ", "")
-        if len(digits) == 8 and digits.isdigit():
+        digits = _wo_digits(m.group(1).replace("/", "|"))
+        if digits:
             return f"WO-{digits}"
+    head = [l for l in (text or "").splitlines() if l.strip()][:6]          # 손글씨는 영수증 맨 위에 적음
+    for line in head:
+        for m in WORK_ORDER_LOOSE.finditer(line):
+            digits = _wo_digits(m.group(1))
+            if digits and digits != "00000000" and not normalize_date(digits[:4], digits[4:6], digits[6:]):
+                return f"WO-{digits}"                                       # 20261119 같은 날짜는 아님
     return ""
 
 
@@ -3735,7 +3791,7 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
             pass
     memory = load_store_memory(memory_path)
     engine = []
-    counts = {"보정": 0, "나아짐": 0, "크게": 0, "크게 나아짐": 0, "금액 확인": 0, "분류": 0, "분류 찾음": 0, "회전": 0, "WO": 0, "WO 찾음": 0}
+    counts = {"보정": 0, "나아짐": 0, "크게": 0, "크게 나아짐": 0, "금액 확인": 0, "분류": 0, "분류 찾음": 0, "회전": 0, "WO": 0, "WO 찾음": 0, "WO 영어": 0}
     fixed_amounts = set()
     note = old_processed_note(cfg)
     if note:
@@ -3803,6 +3859,34 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
         cache[key] = {"size": st.st_size, "mtime": int(st.st_mtime), "text": text}
         return text
 
+    english_state = {}
+
+    def english_text(orig: Path, st, src: Path = None, tag: str = "", zoom: bool = False) -> str:
+        """영어 글자 인식으로 읽은 글자(WO 번호 손글씨용, '파일이름#영어'·'#영어크게'로 기억)"""
+        key = orig.name + ("#영어크게" if zoom else "#영어") + tag
+        c = cache.get(key)
+        if c and c.get("size") == st.st_size and c.get("mtime") == int(st.st_mtime) and "text" in c:
+            if not c.get("no_english") or not engine:     # 영어 OCR이 없던 때의 결과는 OCR을 켤 일이 있을 때만 다시 봄
+                return c["text"]
+        if "has" not in english_state:
+            eng = ocr_engine()
+            english_state["reader"] = getattr(eng, "read_english", None)
+            english_state["has"] = english_state["reader"] is not None and bool(getattr(eng, "has_english", True))
+            if not english_state["has"]:
+                log("   영어 글자 인식(OCR)이 이 PC에 없어 손글씨 WO 번호를 잘 못 읽을 수 있습니다. Windows 설정 > 시간 및 언어 >"
+                    " 언어 및 지역에서 English (United States)를 추가하고 언어 옵션의 '광학 문자 인식'을 설치하면 더 잘 읽습니다.")
+        if not english_state["has"]:
+            cache[key] = {"size": st.st_size, "mtime": int(st.st_mtime), "text": "", "no_english": True}
+            return ""
+        reader = english_state["reader"]
+        try:
+            text = reader(src or orig, zoom=zoom)
+        except Exception as e:
+            log(f"   영어로 읽기 실패: {orig.name} ({e})")
+            text = ""
+        cache[key] = {"size": st.st_size, "mtime": int(st.st_mtime), "text": text}
+        return text
+
     def dotless_text(orig: Path, st, src: Path = None, tag: str = "") -> str:
         """점선을 지운 사본으로 다시 읽은 글자(결과는 '파일이름#점선'으로 기억, 사본은 바로 지움)"""
         key = orig.name + f"#점선{DOTLESS_VERSION}" + tag   # 점선 지우는 방법을 고치면 판을 올려 예전 결과(빈 글자)를 다시 읽음
@@ -3862,7 +3946,7 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
                 best_angle, best_text, best_q = angle, t, q
         return (best_angle, best_text) if best_angle and best_q >= base + 3 else (0, text)
 
-    papers = {}
+    papers, wo_found_by_english = {}, {}
 
     def paper(orig: Path) -> bool:
         """흰 종이가 크게 보이는 사진인지(한 번만 봄)"""
@@ -3951,6 +4035,13 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
                 big = zoomed_text(orig, st, src, tag)
                 if big.strip() and big not in others and big != text:
                     others.append(big)
+                if not find_work_order(big):              # 한국어 인식은 영어·숫자 손글씨를 한글로 읽음 → 영어 인식으로
+                    for zoom in (False, True):
+                        wo = find_work_order(english_text(orig, st, src, tag, zoom))
+                        if wo:
+                            wo_found_by_english[orig.name] = wo
+                            counts["WO 영어"] += 1
+                            break
             no_cat = no_cat and not any(text_category(t, cfg) for t in [text] + others)
             # 그래도 금액이나 날짜(또는 분류)를 못 읽었으면 보정(대비·선명하게)해서 한 번 더 읽음
             if use_pre and first_is_receipt and (missing or no_cat):
@@ -3967,6 +4058,7 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
             def analyze():
                 r = analyze_receipt(orig, ocr_file, text, cfg, hospitals, taken)
                 r.turn = turn
+                r.work_order = r.work_order or wo_found_by_english.get(orig.name, "")
                 if first_is_receipt and not r.is_receipt:
                     r.is_receipt = True
                 fill_from_other_reads(r, others, cfg, hospitals)
@@ -4005,7 +4097,8 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
         log(f"   금액·날짜(또는 분류)를 못 읽어 보정해서 다시 읽은 영수증 {counts['보정']}장, 그중 더 잘 읽힌 것 {counts['나아짐']}장")
     if counts["WO 찾음"] or counts["WO"]:
         log(f"   영수증에 적힌 WO 번호를 찾은 이 달 영수증 {counts['WO 찾음']}장(Comment 맨 뒤에 넣음)"
-            + (f", 못 찾아 크게 다시 읽은 영수증 {counts['WO']}장" if counts["WO"] else ""))
+            + (f", 못 찾아 크게 다시 읽은 영수증 {counts['WO']}장" if counts["WO"] else "")
+            + (f"(그중 영어 글자 인식으로 찾은 것 {counts['WO 영어']}장)" if counts["WO 영어"] else ""))
     if counts["분류"]:
         log(f"   분류를 못 찾은 이 달 영수증 {counts['분류']}장을 다시 읽어 그중 {counts['분류 찾음']}장의 분류를 찾았습니다"
             + ("(못 찾은 것은 영수증 확인 창에서 분류를 골라 주세요)" if counts["분류 찾음"] < counts["분류"] else ""))
