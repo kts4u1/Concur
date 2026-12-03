@@ -66,3 +66,37 @@ def test_turned_photo_copy_is_upright_and_switch_off(tmp_path):
 
 def test_jpg_copy_folder_name():
     assert ca.jpg_copy_dir(Path("/data"), ca.TargetMonth(2026, 11)) == Path("/data/JPG 사본/2026-11")
+
+
+# ---------- 영수증 확인 창 [사진 크게 보기]: HEIC는 Windows 사진 앱이 못 여는 PC가 많아 JPG로 엶 ----------
+
+def _review(tmp_path, photo, turn=""):
+    from types import SimpleNamespace
+    fake = SimpleNamespace(rows=[{"파일": photo.name, "사진 회전": turn}], current=0)
+    fake.photo_path = lambda row: photo
+    fake.jpg_folder = lambda: tmp_path / "JPG 사본" / "2026-11"
+    return fake
+
+
+def test_view_large_opens_jpg_copy(tmp_path, monkeypatch):
+    pytest.importorskip("cv2")
+    opened = []
+    monkeypatch.setattr(ca, "open_path", lambda p: opened.append(Path(p)))
+    photo = heic(tmp_path / "IMG_5701.HEIC")
+    copy_dir = tmp_path / "JPG 사본" / "2026-11"
+    ca.export_jpg_copies([rec(photo)], ca.default_settings(), copy_dir)
+    ca.ReceiptReview.open_photo(_review(tmp_path, photo))
+    assert opened == [copy_dir / "IMG_5701.jpg"]                              # 예전: HEIC 원본을 열어 안 보였음
+
+    other = heic(tmp_path / "IMG_5702.HEIC")                                  # 사본이 없는 사진(안 쓰는 사진 등)
+    ca.ReceiptReview.open_photo(_review(tmp_path, other))
+    assert opened[-1].suffix == ".jpg" and opened[-1].name == "IMG_5702.jpg" and opened[-1].exists()
+
+    from PIL import Image
+    jpg = tmp_path / "IMG_5703.jpg"
+    Image.new("RGB", (60, 40), "white").save(jpg)
+    ca.ReceiptReview.open_photo(_review(tmp_path, jpg))                       # JPG는 그대로
+    assert opened[-1] == jpg
+    ca.ReceiptReview.open_photo(_review(tmp_path, jpg, turn="90"))            # 옆으로 찍힌 JPG는 바로 세운 사본
+    with Image.open(opened[-1]) as im:
+        assert opened[-1] != jpg and im.size == (40, 60)

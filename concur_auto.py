@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-03 JPG 사본"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-03 크게 보기 JPG"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -4332,6 +4332,17 @@ def save_jpeg_under(img, out: Path, limit: float) -> bool:
         else:
             scale *= 0.85
     return False
+
+
+def viewable_jpg(src: Path, turn: int, out_dir: Path):
+    """크게 보기용 JPG(바로 세움, 화질 92). 읽지 못하면 None"""
+    cv2, _ = _cv2()
+    img = imread_unicode(src)
+    if img is None:
+        return None
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"{src.stem}.jpg"
+    return out if imwrite_unicode(out, turn_image(img, turn), ".jpg", [cv2.IMWRITE_JPEG_QUALITY, 92]) else None
 
 
 JPG_COPY_FOLDER_NAME = "JPG 사본"
@@ -9464,18 +9475,29 @@ class ReceiptReview:
                                 parent=self.win)
 
     def open_photo(self):
+        """[사진 크게 보기]: HEIC는 Windows 사진 앱이 못 여는 PC가 많아(2026-12-03 사용자) JPG로 엶 — 'JPG 사본' 폴더의
+        사본이 있으면 그것, 없으면 임시 JPG를 만들어 엶. 옆으로 찍힌 사진은 바로 세운 사본으로."""
         if self.current is None:
             return
         row = self.rows[self.current]
         path = self.photo_path(row)
-        if path is not None and row_turn(row):          # 옆으로 찍힌 사진은 바로 세운 사본으로 엶
+        if path is None:
+            return
+        turn = row_turn(row)
+        if path.suffix.lower() in HEIC_EXTENSIONS or turn:
+            copy = self.jpg_folder() / f"{path.stem}.jpg"
             try:
-                import tempfile
-                path = rotated_copy(path, row_turn(row), Path(tempfile.gettempdir()) / "concur_auto_preview") or path
-            except Exception:
-                pass
-        if path is not None:
-            open_path(path)
+                fresh = copy.is_file() and copy.stat().st_mtime >= path.stat().st_mtime
+            except OSError:
+                fresh = False
+            if not fresh:
+                try:
+                    import tempfile
+                    copy = viewable_jpg(path, turn, Path(tempfile.gettempdir()) / "concur_auto_preview")
+                except Exception:
+                    copy = None
+            path = copy or path
+        open_path(path)
 
     # ---------- 고치기 ----------
     def on_edit(self):
