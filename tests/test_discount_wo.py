@@ -233,7 +233,10 @@ def test_month_added_to_mileage_and_toll_texts():
     assert ca.texts_for(mileage, cfg) == {"Comment": "Car mileage (Nov)", "Business Purpose": "Car mileage (Nov)"}
     toll = ca.Receipt(original=Path("t.jpg"), ocr_file=Path("t.jpg"), category="톨게이트", dates=["2026-11-28"],
                       new_kind="톨게이트", work_order="WO-10203040")
-    assert ca.texts_for(toll, cfg) == {"Comment": "Toll fee for service (Nov) WO-10203040", "Business Purpose": "Toll (Nov)"}
+    # 톨게이트 Comment 기본값은 'Toll'(2026-12-03 사용자: 다른 내용 필요 없음) — 한 달 모은 경비라 WO 번호도 안 넣음
+    assert ca.texts_for(toll, cfg) == {"Comment": "Toll (Nov)", "Business Purpose": "Toll (Nov)"}
+    toll.extra_comment = "직접 적은 글"                                       # 영수증 확인 창에서 직접 적은 글은 넣음
+    assert ca.texts_for(toll, cfg)["Comment"] == "Toll (Nov) 직접 적은 글"
     parking = analyze(PARKING)                                              # 주차 등 다른 항목은 그대로
     assert "(Nov)" not in ca.texts_for(parking, cfg)["Comment"]
     cfg["입력_문구"]["마일리지"] = {"Comment": "Car mileage (Nov)", "Business Purpose": "Car mileage (Nov)"}
@@ -241,3 +244,30 @@ def test_month_added_to_mileage_and_toll_texts():
     cfg["달_붙일_항목"] = []                                                 # 끄기
     cfg["입력_문구"]["마일리지"] = {"Comment": "Car mileage", "Business Purpose": "Car mileage"}
     assert ca.texts_for(mileage, cfg)["Business Purpose"] == "Car mileage"
+
+
+
+def test_old_toll_comment_upgraded_once(tmp_path):
+    """예전 기본 문구('Toll fee for service in hospital') 그대로인 톨게이트 항목만 'Toll'로(판 9). 사용자가 바꾼 문구는 그대로"""
+    settings, table = tmp_path / ca.SETTINGS_FILE_NAME, tmp_path / ca.CATEGORY_FILE_NAME
+    cfg = ca.default_settings()
+    cfg["_기본_찾을_글자_판"] = 8
+    ca.save_settings(settings, cfg)
+    ca.save_category_rows(table, [["톨게이트", "통행료", "Toll fee for service in hospital", "Toll", "Parking & Toll", ""],
+                                  ["주차", "주차", "Parking fee for service in hospital", "Parking", "Parking & Toll", ""]])
+    lines = []
+    ca.upgrade_category_table(table, settings, lines.append)
+    by = {r[ca.C_NAME]: r for r in ca.load_category_rows(table, ca.default_settings())}
+    assert by["톨게이트"][ca.C_COMMENT] == "Toll" and by["주차"][ca.C_COMMENT] == "Parking fee for service in hospital"
+    assert any("톨게이트 Comment 'Toll'" in l for l in lines)
+    rows = ca.load_category_rows(table, ca.default_settings())             # 사용자가 다시 바꾸면 그대로(한 번만)
+    rows[0][ca.C_COMMENT] = "Toll fee for service in hospital"
+    ca.save_category_rows(table, rows)
+    ca.upgrade_category_table(table, settings)
+    assert ca.load_category_rows(table, ca.default_settings())[0][ca.C_COMMENT] == "Toll fee for service in hospital"
+
+    cfg["_기본_찾을_글자_판"] = 8                                          # 직접 고친 문구는 바꾸지 않음
+    ca.save_settings(settings, cfg)
+    ca.save_category_rows(table, [["톨게이트", "통행료", "Highway toll", "Toll", "Parking & Toll", ""]])
+    ca.upgrade_category_table(table, settings)
+    assert ca.load_category_rows(table, ca.default_settings())[0][ca.C_COMMENT] == "Highway toll"

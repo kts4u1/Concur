@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-03 마일리지·톨게이트에 달 붙이기"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-03 톨게이트 Comment Toll"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -188,7 +188,9 @@ MILEAGE_USER_WORDS = ["car record entry", "total km", "total driven distance", "
 TOLL_USER_WORDS = ["차종", "이용차로", "톨게이트", "톨", "toll", "하이패스", "hi-pass", "통행료", "한국도로공사", "도로공사", "사용내역"]
 # 판 8(2026-11-20 사용자 화면: 돼지찌개·매운탕 식당 영수증이 '분류 없음'). '씨개'는 OCR이 '찌개'를 잘못 읽은 것
 MEAL_V8_WORDS = ["매운탕", "돼지", "전골", "해물", "생선", "한정식", "뷔페", "씨개"]
-DEFAULT_WORDS_VERSION = 8
+DEFAULT_WORDS_VERSION = 9
+# 판 9(2026-12-03 사용자: "Toll Comment도 Toll (Nov)로, Toll에서는 다른 내용이 필요 없어"): 예전 기본 문구 그대로인 것만 바꿈
+COMMENT_UPGRADES = {"톨게이트": ("Toll fee for service in hospital", "Toll")}
 DEFAULT_WORDS_BY_VERSION = {
     1: {"식대": MEAL_USER_WORDS + MEAL_MORE_WORDS, "숙박": ACCOM_USER_WORDS + ACCOM_MORE_WORDS},
     2: {"카페": CAFE_WORDS + CAFE_MORE_WORDS, "주차": PARKING_WORDS + PARKING_MORE_WORDS},
@@ -198,6 +200,7 @@ DEFAULT_WORDS_BY_VERSION = {
     6: {"마일리지": MILEAGE_DEFAULT_WORDS},                 # 판 6: 사용자가 만든 '마일리지' 항목에 신청서 글자
     7: {"숙박": ACCOM_PLATFORM_WORDS},                      # 판 7: 인터넷 예약 회사(놀유니버스·아고다 등)
     8: {"식대": MEAL_V8_WORDS},                             # 판 8: 매운탕·돼지 등, OCR이 잘못 읽은 '씨개'
+    9: {},                                                 # 판 9: 톨게이트 Comment 'Toll'(COMMENT_UPGRADES)
 }
 SPELLING_FIXES = [(re.compile(r"\bAccomodation", re.I), "Accommodation")]
 REMOVED_WORDS = {"식대": ["버터"]}                         # 사용자가 빼 달라고 한 기본 글자(판 4)
@@ -350,7 +353,7 @@ def default_settings():
             "식대": {"Comment": "Overtime meal fee for service in hospital", "Business Purpose": "For Overtime meal"},
             "숙박": {"Comment": "Accommodation fee for service in hospital", "Business Purpose": "For service in hospital"},
             "마일리지": {"Comment": "Car mileage", "Business Purpose": "Car mileage"},
-            "톨게이트": {"Comment": "Toll fee for service in hospital", "Business Purpose": "Toll"},
+            "톨게이트": {"Comment": "Toll", "Business Purpose": "Toll"},     # 달이 붙어 Toll (Nov)(사용자 2026-12-03)
         },
         "_Undefined_설명": ("자동입력표.csv를 처음 만들 때만 씁니다. Expense Type이 Undefined인 경비에 고를 유형. "
                           "어느 항목에도 맞지 않는 경비는 Undefined 그대로 두고 결과 파일 '확인 필요'에 남깁니다."),
@@ -1300,12 +1303,21 @@ def upgrade_category_table(table_path: Path, settings_path: Path, log=None) -> i
         at = next((i + 1 for i, r in enumerate(rows) if r[C_NAME] == "식대"), len(rows))
         rows.insert(at, _category_row(defaults["숙박"][:C_NOTE] + [""]))
         added += len(ACCOM_USER_WORDS + ACCOM_MORE_WORDS + ACCOM_PLATFORM_WORDS)
+    if done_version < 9:                                   # 예전 기본 Comment 그대로인 항목만 새 기본으로
+        for row in rows:
+            old_new = COMMENT_UPGRADES.get(row[C_NAME])
+            if old_new and row[C_COMMENT].strip() == old_new[0]:
+                row[C_COMMENT], fixed = old_new[1], fixed + 1
+        for name, (old_text, new_text) in COMMENT_UPGRADES.items():
+            t = (cfg.get("입력_문구") or {}).get(name)
+            if isinstance(t, dict) and t.get("Comment") == old_text:
+                t["Comment"] = new_text
     if added or fixed or removed:
         save_category_rows(table_path, rows)
     if log and added:
         log(f"자동 입력표에 기본 찾을 글자 {added}개를 더했습니다({'·'.join(to_add)}). [자동 입력 편집]에서 고칠 수 있습니다.")
     if log and fixed:
-        log(f"자동 입력표 Comment 글을 새 모양으로 고쳤습니다({fixed}곳: 병원 자리 표시를 hospital로, Accommodation 철자).")
+        log(f"자동 입력표 Comment 글을 새 모양으로 고쳤습니다({fixed}곳: 병원 자리 표시·Accommodation 철자·톨게이트 Comment 'Toll').")
     if log and removed:
         log(f"자동 입력표 찾을 글자에서 {removed}개를 뺐습니다({', '.join(w for ws in REMOVED_WORDS.values() for w in ws)}).")
     cfg["_기본_찾을_글자_판"] = DEFAULT_WORDS_VERSION
@@ -4246,6 +4258,8 @@ def texts_for(rec: Receipt, cfg: dict) -> dict:
                 out[name] = f"{out[name]} {tag}"
     extra = (getattr(rec, "extra_comment", "") or "").strip() if rec else ""
     wo = (getattr(rec, "work_order", "") or "") if rec and cfg.get("Comment_WO_번호_넣기", True) else ""
+    if rec is not None and rec.new_kind:            # 한 달 모아 넣는 톨게이트·마일리지에는 WO 번호를 넣지 않음(다른 내용 필요 없음)
+        wo = ""
     if wo and not WORK_ORDER.search(extra):          # 영수증 확인 창에서 WO 번호를 직접 적었으면 그것만
         extra = f"{wo} {extra}".strip()
     if extra:

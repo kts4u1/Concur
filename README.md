@@ -101,10 +101,10 @@ iPhone 카메라로 찍으면 iCloud 사진으로 올라가고 PC로도 자동�
 | 카페 | 메리카, 리카노, 테이크, 카페, 커피, 라떼, 카푸치노, 에스프레소, 프라푸치노, 스무디, 디저트, 베이커리, 스타벅스, 이디야, 투썸, 메가커피, 메가엠지씨, 컴포즈, 빽다방, 할리스, 파스쿠찌, 엔제리너스, 커피빈, 폴바셋, 탐앤탐스, 공차, 매머드, 더벤티, 블루보틀, 파리바게뜨, 뚜레쥬르, coffee, cafe, starbucks, latte | Other Staff Expenses |
 | 주차 | 주차, 입차, 출차, 주자, 입출차, 파킹, 발렛, parking, valet (Business Purpose 'Parking', LCRT NA, Receipt Status Receipt) | Parking & Toll |
 | 마일리지 | car record entry, total km, total driven distance, 차량유지비, 유지비보조금, Car Record, Driven Distance, 마일리지, mileage (Comment·Business Purpose 'Car mileage', LCRT NA, Receipt Status 'No Receipt') | Car mileage |
-| 톨게이트 | 차종, 이용차로, 톨게이트, 톨, toll, 하이패스, hi-pass, 통행료, 한국도로공사, 도로공사, 사용내역 (Comment 'Toll fee for service in hospital', Business Purpose 'Toll', LCRT NA, Receipt Status Receipt) | Parking & Toll |
+| 톨게이트 | 차종, 이용차로, 톨게이트, 톨, toll, 하이패스, hi-pass, 통행료, 한국도로공사, 도로공사, 사용내역 (Comment·Business Purpose 'Toll' → 'Toll (Nov)', LCRT NA, Receipt Status Receipt) | Parking & Toll |
 
 - 기본 항목은 지금 쓰는 자동입력표와 똑같습니다. 가게 영수증의 '마일리지 적립' 글자로 마일리지로 잘못 맞춰지면 마일리지 항목의 찾을 글자에서 '마일리지'를 빼세요.
-- **마일리지·톨게이트는 Business Purpose·Comment 뒤에 그 달을 붙입니다**(예: `Car mileage (Nov)`, `Toll (Nov)`, `Toll fee for service (Nov)`). 달은 그 경비 날짜(마일리지는 그 달 말일, 톨게이트는 마지막 이용일)의 달입니다. 자동 입력 편집의 문구에 이미 `(Nov)`처럼 적혀 있으면 두 번 붙이지 않습니다. 다른 항목에도 붙이거나 끄려면 설정 `달_붙일_항목`을 고치세요(끄기는 `[]`).
+- **마일리지·톨게이트는 Business Purpose·Comment 뒤에 그 달을 붙입니다**(예: `Car mileage (Nov)`, `Toll (Nov)`). 톨게이트 Comment 기본값은 `Toll`이라 Comment도 `Toll (Nov)`만 들어갑니다(WO 번호도 넣지 않음). 예전 기본 문구(`Toll fee for service in hospital`)를 그대로 쓰던 자동입력표는 새 판을 처음 실행할 때 한 번 `Toll`로 바뀝니다(직접 고친 문구는 그대로). 달은 그 경비 날짜(마일리지는 그 달 말일, 톨게이트는 마지막 이용일)의 달입니다. 자동 입력 편집의 문구에 이미 `(Nov)`처럼 적혀 있으면 두 번 붙이지 않습니다. 다른 항목에도 붙이거나 끄려면 설정 `달_붙일_항목`을 고치세요(끄기는 `[]`).
 - 영어 글자(hotel 등)는 대소문자 상관없이 찾습니다. 한 글자짜리나 지명과 겹치는 글자(예: 부산 해운대구 '우동')는 다른 영수증에도 맞을 수 있어 넣지 않았습니다.
 - 이미 쓰던 자동입력표에는 새 판을 처음 실행할 때 새 기본 글자(식대·숙박, 그다음 카페·주차)를 **한 번만** 더합니다(쓰시던 글자·문구는 그대로, 숙박 항목이 없으면 식대 아래에 넣음). 그 뒤에 지운 글자는 다시 넣지 않습니다. 2026-11-20 판에서는 식대에 매운탕·돼지·전골·해물·생선·한정식·뷔페·씨개('찌개'를 OCR이 잘못 읽은 글자)를 더합니다.
 - **분류를 못 찾은 이 달 영수증은 다시 읽습니다.** 사진 전체를 한 번에 읽으면 작은 글자(가게 이름·메뉴)가 깨져 '돼지찌개'가 '지씨개'처럼 읽힐 때가 있습니다. 그래서 날짜·금액은 읽었는데 분류가 없으면 작은 글자를 크게 다시 읽고(그래도 없으면 보정해서) 분류만 찾습니다. 날짜·금액은 처음 읽은 그대로 둡니다. 다시 읽은 결과는 기억해 두어 다음 실행에서는 다시 읽지 않습니다. 그래도 못 찾으면 영수증 확인 창에서 분류를 골라 주세요(가게 기억 덕분에 같은 가게 영수증은 다음부터 맞춰짐).

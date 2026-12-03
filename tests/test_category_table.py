@@ -43,7 +43,7 @@ def test_first_table_has_current_settings(tmp_path):
     assert by["마일리지"]["Comment"] == "Car mileage" and by["마일리지"]["Business Purpose"] == "Car mileage"
     assert by["마일리지"]["영수증에서 찾을 글자(쉼표로 구분)"] == ", ".join(ca.MILEAGE_USER_WORDS) and by["마일리지"]["LCRT"] == "NA"
     assert by["톨게이트"]["Expense Type이 Undefined일 때"] == "Parking & Toll"
-    assert by["톨게이트"]["Comment"] == "Toll fee for service in hospital" and by["톨게이트"]["Business Purpose"] == "Toll"
+    assert by["톨게이트"]["Comment"] == "Toll" and by["톨게이트"]["Business Purpose"] == "Toll"   # 2026-12-03 사용자
     assert by["톨게이트"]["영수증에서 찾을 글자(쉼표로 구분)"] == ", ".join(ca.TOLL_USER_WORDS)
     assert (by["톨게이트"]["LCRT"], by["톨게이트"]["Receipt Status"]) == ("NA", "Receipt")
 
