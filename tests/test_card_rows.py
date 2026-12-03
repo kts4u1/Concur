@@ -69,7 +69,8 @@ function load(i) { editing = i; dirty = false; pending = []; const e = expenses[
   show('pane', !e.uploads.length); show('viewer', !!e.uploads.length); }
 function editSel() { const cb = document.querySelector('#list input:checked'); if (!cb) return;
   steps.push('edit ' + cb.dataset.i); show('report', 0); show('form', 1); load(+cb.dataset.i); }
-function attached(inp) { Array.from(inp.files).forEach(f => pending.push(f.name)); inp.value = '';
+function attached(inp) { if (window.flaky) { window.flaky--; inp.value = ''; return; }   // 인터넷이 버벅여 사진이 안 올라감
+  Array.from(inp.files).forEach(f => pending.push(f.name)); inp.value = '';
   show('pane', 0); show('viewer', 1); $('vname').textContent = pending[0]; }
 function store() { const e = expenses[editing]; e.purpose = $('businessPurpose').value; e.comment = $('comment').value;
   e.type = $('type').textContent;
@@ -299,3 +300,185 @@ def test_personal_vendor_words():
     assert not ca.personal_vendor("K C P - GA NA PA KING", cfg) and not ca.personal_vendor("", cfg)
     cfg["개인_경비_가맹점"] = []
     assert not ca.personal_vendor("ONLINE PAYMENTS BY STRIPE", cfg)
+
+
+# ---------- 2026-12-03 사용자: 인터넷이 버벅여 사진·입력이 실패하면 다음으로 넘어가 계속하고, 나머지가 다 끝난 뒤
+# 실패한 것만 한 번 더, 그래도 안 되면 '다시 해도 안 됨'으로 남기고 끝냄 ----------
+
+def two_cards(tmp_path):
+    a, b = photo(tmp_path, "IMG_5701.jpg"), photo(tmp_path, "IMG_5702.jpg")
+    ra = ca.Receipt(original=a, ocr_file=a, total=3100, dates=["2026-11-04"], category="주차")
+    rb = ca.Receipt(original=b, ocr_file=b, total=1500, dates=["2026-11-19"], category="주차")
+    exps = [card("11/04/2026", "3,100", "WON GWANG DAE HAK GYO BYUNG WON"), card("11/19/2026", "1,500", "GA NA DA PARKING")]
+    return ra, rb, exps
+
+
+def test_failed_photo_is_retried_after_the_rest(browser, tmp_path):
+    pytest.importorskip("cv2")
+    ra, rb, exps = two_cards(tmp_path)
+    page = open_page(browser, expenses=exps)
+    page.evaluate("window.flaky = 1")                       # 첫 사진 올리기만 실패
+    bot = make_bot(page)
+    bot.retry_pause_s = 0
+    rows = bot.fill_card_rows([ra, rb], set(), tmp_path / "w")
+    exp = page.evaluate("expenses")
+    assert exp[0]["uploads"] == [] and exp[1]["uploads"] == ["IMG_5702.jpg"]   # 실패해도 다음 경비는 계속
+    assert len(bot.failures) == 1 and ca.retryable(rows[0])
+    assert ra.used_for                                       # 실패한 영수증으로 새 경비를 만들지 않음(끝에 다시 해 봄)
+    assert bot.retry_failures(tmp_path / "w") == (1, 1)
+    exp = page.evaluate("expenses")
+    assert exp[0]["uploads"] == ["IMG_5701.jpg"]             # 다시 해 보니 붙음
+    assert not ca.retryable(rows[0]) and "다시 해도 안 됨" not in rows[0]["확인 필요"]
+    assert rows[0]["처리"].startswith("다시:") and rows[0]["영수증"] == "IMG_5701.jpg"
+    assert page.evaluate("steps") == ["edit 0", "save 0", "edit 1", "save 1", "edit 0", "save 0"]
+
+
+def test_still_failing_is_left_for_the_user(browser, tmp_path):
+    pytest.importorskip("cv2")
+    ra, rb, exps = two_cards(tmp_path)
+    page = open_page(browser, expenses=exps[:1])
+    page.evaluate("window.flaky = 99")                      # 끝까지 안 올라감
+    bot = make_bot(page)
+    bot.retry_pause_s = 0
+    rows = bot.fill_card_rows([ra], set(), tmp_path / "w")
+    assert bot.retry_failures(tmp_path / "w") == (0, 1)
+    assert "다시 해도 안 됨" in rows[0]["확인 필요"] and len(rows) == 1
+    assert bot.failures == [] and bot.retry_failures(tmp_path / "w") == (0, 0)   # 한 번만 다시 해 봄
+
+
+def test_unsaved_expense_skipped_then_retried(browser, tmp_path):
+    """process_expenses: 저장하다 오류가 나면(인터넷 끊김) 화살표로 다음 경비로 넘어가 계속하고, 끝에 그 경비를 다시 엶"""
+    pytest.importorskip("cv2")
+    ra, rb, exps = two_cards(tmp_path)
+    page = open_page(browser, expenses=exps)
+    page.evaluate("show('report', 0); show('form', 1); load(0)")
+    bot = make_bot(page)
+    bot.retry_pause_s = 0
+    real = bot.go_next
+    calls = []
+
+    def go_next(i, total, checks, amount=None):
+        calls.append(i)
+        if len(calls) == 1:
+            raise RuntimeError("Locator.click: Timeout 60000ms exceeded.")
+        return real(i, total, checks, amount)
+
+    bot.go_next = go_next
+    rows = bot.process_expenses([ra, rb], tmp_path / "w")
+    exp = page.evaluate("expenses")
+    assert len(rows) == 2 and exp[1]["uploads"] == ["IMG_5702.jpg"]     # 예전: 1번에서 멈춰 2번을 못 넣음
+    assert "저장 못 함" in rows[0]["확인 필요"] and exp[0]["uploads"] == []
+    assert bot.retry_failures(tmp_path / "w") == (1, 1)
+    exp = page.evaluate("expenses")
+    assert exp[0]["uploads"] == ["IMG_5701.jpg"] and exp[0]["purpose"] == "Parking"
+    assert "저장 못 함" not in rows[0]["확인 필요"]
+
+
+def test_retry_checks_and_split():
+    assert ca.retryable({"오류": "Timeout"}) and ca.retryable({"확인 필요": "영수증이 올라갔는지 확인"})
+    assert ca.retryable({"확인 필요": "분류 없음(영수증만 첨부), 오류"})
+    assert ca.retryable({"확인 필요": "City(Gwangju) 확인(시간 초과)"})
+    assert not ca.retryable({"확인 필요": "분류 없음(영수증만 첨부), 같은 날짜·금액 영수증 여러 장"})
+    assert not ca.retryable({"확인 필요": "개인 경비로 표시(영수증 없는 Other 카드 경비, 오류 아님)"})
+    assert ca.split_checks("분류 없음(영수증만 첨부), 영수증 2장 직접 붙이기(a.jpg, b.jpg), 오류") == [
+        "분류 없음(영수증만 첨부)", "영수증 2장 직접 붙이기(a.jpg, b.jpg)", "오류"]
+
+
+def test_manual_retry_does_not_make_a_second_expense(browser, tmp_path):
+    """새 경비 만들기가 실패로 보였지만 실제로는 저장됐으면(화면이 늦게 바뀜) 다시 만들지 않고 그 경비를 열어 마무리"""
+    pytest.importorskip("cv2")
+    ra, rb, exps = two_cards(tmp_path)
+    page = open_page(browser, expenses=exps[1:])            # 1,500원 경비는 이미 리포트에 있음
+    bot = make_bot(page)
+    bot.retry_pause_s = 0
+    made = []
+    bot.create_manual_expenses = lambda recs, wd, no=1: made.append(recs) or [{}]
+    row = {"순번": 3, "Concur 날짜": "", "Concur 금액": "1,500", "영수증": rb.original.name, "처리": "",
+           "확인 필요": "오류", "오류": "새 경비를 저장하지 못했습니다"}
+    bot.note_failure(row, "", None, rb, kind="manual")
+    assert bot.retry_failures(tmp_path / "w") == (1, 1)
+    assert made == [] and page.evaluate("expenses")[0]["uploads"] == ["IMG_5702.jpg"]
+    assert row["순번"] == 3 and not row["오류"]
+
+
+def test_run_job_retries_at_the_end(tmp_path, monkeypatch):
+    order = []
+
+    class Bot:
+        failures = []
+
+        def __init__(self, cfg, log, ui, stop_flag):
+            self.page = None
+
+        def start(self):
+            pass
+
+        def wait_login(self, need_home=True):
+            pass
+
+        def find_report(self, tm):
+            return "R1"
+
+        def open_report(self, item):
+            pass
+
+        def report_is_empty(self):
+            return False
+
+        def open_first_expense(self):
+            pass
+
+        def process_expenses(self, receipts, work_dir, stop_flag):
+            order.append("process")
+            row = {"순번": 1, "Concur 날짜": "11/04/2026", "Concur 금액": "3,100", "영수증": "A.jpg",
+                   "확인 필요": "오류", "오류": "Timeout"}
+            self.failures = [{"row": row}]
+            return [row]
+
+        def fill_card_rows(self, recs, visited, work_dir, start_no):
+            order.append(("cards", sorted(visited)))
+            return []
+
+        def create_manual_expenses(self, recs, work_dir, start_no):
+            order.append("manual")
+            return []
+
+        def retry_failures(self, work_dir):
+            order.append("retry")
+            self.failures[0]["row"].update({"오류": "", "확인 필요": ""})
+            return 1, 1
+
+        def wait_until_closed(self, stop_flag=None):
+            pass
+
+        def stop(self):
+            pass
+
+    class UI:
+        def log(self, line):
+            order.append(line) if "다시 해 본" in line else None
+
+        def info(self, title, msg):
+            pass
+
+        def confirm(self, title, msg):
+            return True
+
+        def yes_no_cancel(self, title, msg):
+            return True if title == "이미 만든 리포트" else False
+
+        def open(self, path):
+            pass
+
+    first = ca.Receipt(original=Path("A.jpg"), ocr_file=Path("A.jpg"), total=3100, dates=["2026-11-04"], category="주차",
+                       used_for="1번")
+    base = tmp_path / "app"
+    base.mkdir()
+    ca.save_settings(base / ca.SETTINGS_FILE_NAME, {"영수증_원본_폴더": str(tmp_path), "결과_자동_열기": False})
+    monkeypatch.setattr(ca, "ConcurBot", Bot)
+    monkeypatch.setattr(ca, "build_receipts", lambda *args, **k: [first])
+    ca.run_job("full", "2026-11", UI(), base)
+    assert order[0] == "process" and order[1] == ("cards", [("2026-11-04", 3100)])   # 실패한 경비는 카드 줄 채우기에서 건너뜀
+    assert order[2] == "retry" and "다시 해 본 경비 1건 중 1건이 됐습니다." in order[3]
+    saved = ca.read_csv_dicts(base / "결과" / "경비처리_2026-11.csv")
+    assert saved[0]["오류"] == ""                                                     # 다시 한 결과가 파일에

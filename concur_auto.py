@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-03 크게 보기 JPG"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-03 실패하면 넘어가고 끝에 다시"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -5403,6 +5403,8 @@ class ConcurBot:
         self.save_retry_s = 15.0         # 그 뒤로도 화면이 그대로면 다시 누르기까지 기다리는 시간
         self.upload_tag = ""             # 올릴 사진 이름에 넣는 실행마다 다른 글자(run_job이 정함, 테스트는 빈칸)
         self.current_vendor = ""         # 지금 연 경비의 가맹점 이름(개인 비용 가맹점 STRIPE 등 찾기)
+        self.failures = []               # 실패한 경비(나머지를 다 넣은 뒤 한 번 더 해 봄)
+        self.retry_pause_s = 5           # 다시 하기 전에 잠깐 쉼(인터넷이 돌아올 시간)
         self.confirm_added = []          # 보관함에서 올렸는데 '이미지를 합친다' 확인 창으로 바로 붙은 사진
         self.added_by_confirm = ""
         self.login_timeout_s = 600
@@ -6609,7 +6611,8 @@ class ConcurBot:
             except Exception as e:
                 msg = str(e).splitlines()[0][:80] if str(e) else type(e).__name__
                 self.log(f"   {step}을(를) 고르지 못했습니다: {msg}")
-                checks.append(f"{step} 확인")
+                slow = "timeout" in f"{type(e).__name__} {msg}".lower()      # 인터넷이 느려서 → 끝에 한 번 더
+                checks.append(f"{step} 확인" + ("(시간 초과)" if slow else ""))
                 try:
                     page.keyboard.press("Escape")
                 except Exception:
@@ -7545,6 +7548,10 @@ class ConcurBot:
                 self.screenshot("manual_expense")
             row["확인 필요"] = ", ".join(checks)
             results.append(row)
+            if rec.used_for:                                  # 저장은 됐는데 사진 등이 실패 → 다시 열어서
+                self.note_failure(row, row["Concur 날짜"], rec.total, rec)
+            elif rec.total and day and (self.cfg.get("Undefined일_때_선택할_유형") or {}).get(rec.category):
+                self.note_failure(row, "", None, rec, kind="manual")   # 만들기부터 실패 → 다시 만들기
         return results
 
     def fill_card_rows(self, receipts: list, visited: set, work_dir: Path, start_no: int = 1) -> list:
@@ -7608,12 +7615,11 @@ class ConcurBot:
             except Exception as e:
                 row["오류"] = str(e).splitlines()[0][:200]
                 checks.append("오류")
-                if rec is not None:
-                    rec.used_for = ""                       # 못 넣었으면 새 경비로라도 만들게
-                self.log(f"   카드 경비 오류: {row['오류']}")
+                self.log(f"   카드 경비 오류: {row['오류']}")        # 영수증은 이 카드 경비 몫(끝에 한 번 더 해 봄, 새로 만들지 않음)
                 self.screenshot("card_row")
             row["확인 필요"] = ", ".join(checks)
             results.append(row)
+            self.note_failure(row, us, amount, rec, prefer="card")
         return results
 
     def ensure_selects(self, checks: list):
@@ -7875,7 +7881,7 @@ class ConcurBot:
             row = {"순번": i, "Concur 날짜": "", "Concur 금액": "", "가게 이름": "", "영수증": "", "분류": "",
                    "병원": "", "병원 근거": "", "도시": "", "처리": "", "확인 필요": "", "오류": ""}
             checks = []
-            amount = None
+            amount, rec = None, None
             try:
                 self.wait_progress(i)
                 date_text = self.field("경비 날짜").input_value()
@@ -7933,11 +7939,132 @@ class ConcurBot:
                     time.sleep(3)
                     self.log("마지막 경비 저장 완료")
             except Exception as e:
-                row["확인 필요"] = ", ".join(checks)
-                self.log(f"   다음 경비로 넘어가지 못해 중단합니다: {e}")
+                self.log(f"   다음 경비로 넘어가지 못했습니다: {str(e).splitlines()[0][:120]}")
                 self.screenshot("next_failed")
+                # 인터넷이 버벅여 저장이 안 됐어도 멈추지 말고 화살표로 다음 경비로(이 경비는 끝에 한 번 더 해 봄)
+                moved = i < total and self.skip_to_next(i)
+                checks.append("저장 못 함(Concur에서 직접 넣고 저장하기)")
+                row["확인 필요"] = ", ".join(checks)
+                self.note_failure(row, row["Concur 날짜"], amount, rec)
+                if moved:
+                    continue
+                self.log("   더 넘어가지 못해 카드 경비 차례 입력은 여기서 멈춥니다(남은 경비는 뒤에서 다시 찾아 넣습니다).")
                 break
+            self.note_failure(row, row["Concur 날짜"], amount, rec)
         return results
+
+    def note_failure(self, row: dict, date_us: str, amount, rec, prefer: str = "", kind: str = "reopen"):
+        """실패한 경비를 기억해 둠(나머지를 다 넣은 뒤 retry_failures가 한 번 더 해 봄)"""
+        if not retryable(row) or any(f["row"] is row for f in self.failures):
+            return
+        if kind == "reopen" and (not date_us or amount is None):
+            return                                        # 어느 경비인지 모르면 다시 열 수 없음
+        self.failures.append({"row": row, "kind": kind, "date": date_us, "amount": amount, "rec": rec,
+                              "prefer": prefer, "vendor": getattr(self, "current_vendor", "")})
+
+    def retry_failures(self, work_dir: Path) -> tuple:
+        """실패한 경비를 한 번 더 해 봄(사용자 요청 2026-12-03: 인터넷이 버벅여 실패하면 다음으로 넘어가 계속하고,
+        나머지가 다 끝난 뒤 한 번 더, 그래도 안 되면 끝냄). 결과 줄은 그 자리에서 바꿈. → (된 수, 해 본 수)"""
+        todo, self.failures = self.failures, []
+        if not todo:
+            return 0, 0
+        self.log(f"실패한 경비 {len(todo)}건을 다른 경비를 다 넣은 뒤 한 번 더 해 봅니다.")
+        time.sleep(self.retry_pause_s)
+        fixed = 0
+        for f in todo:
+            row = f["row"]
+            try:
+                if f["kind"] == "manual":
+                    rec = f["rec"]
+                    if self._report_has_row(rec.main_date, rec.total):   # 저장은 됐는데 화면이 늦게 바뀌어 실패로 본 경우
+                        self.log(f"   리포트에 이미 {rec.main_date} {rec.total:,}원 경비가 있어 새로 만들지 않고 열어서 마무리합니다.")
+                        rec.used_for = f"새 경비 {rec.main_date} {rec.total:,}"
+                        new = self._retry_open(dict(f, date=f"{date.fromisoformat(rec.main_date):%m/%d/%Y}",
+                                                    amount=rec.total), work_dir)
+                    else:
+                        new = self.create_manual_expenses([rec], work_dir, row.get("순번", 1))[0]
+                else:
+                    new = self._retry_open(f, work_dir)
+            except Exception as e:
+                new = dict(row)
+                new["오류"] = str(e).splitlines()[0][:200] if str(e) else type(e).__name__
+                self.screenshot("retry_failed")
+            self.failures = []                                # 다시 해 보는 동안 생긴 실패는 또 하지 않음
+            ok = not retryable(new)
+            fixed += ok
+            label = f"{row.get('Concur 날짜') or ''} {row.get('Concur 금액') or ''}".strip() or row.get("영수증", "")
+            self.log(f"   다시 하기 {label}: " + ("됐습니다." if ok else "또 안 됐습니다(Concur에서 직접 확인해 주세요)."))
+            items = split_checks(new.get("확인 필요"))
+            keep = [c for c in split_checks(row.get("확인 필요"))      # 인터넷과 상관없는 처음 안내(분류 없음 등)는 남김
+                    if c != "오류" and not RETRY_CHECK.search(c) and c not in items]
+            items = keep + items + ([] if ok else ["다시 해도 안 됨"])
+            new["확인 필요"] = ", ".join(items)
+            keep = row.get("순번")
+            row.update({k: new.get(k, row.get(k)) for k in row})
+            row["순번"] = keep
+        return fixed, len(todo)
+
+    def _report_has_row(self, iso: str, amount: int) -> bool:
+        """리포트 목록에 그 날짜·금액 경비가 이미 있는지(새 경비를 두 번 만들지 않게)"""
+        try:
+            self.back_to_report()
+            self.page.locator(self.sel("경비 목록")).first.wait_for(state="visible", timeout=5000)
+            rows = self.page.evaluate(JS_READ_ROW_INFO, self.sel("경비 목록")) or []
+        except Exception:
+            return False
+        for info in rows:
+            parsed = parse_entry_rows([info.get("texts") or []])
+            if parsed and parsed[0][0] == iso and parsed[0][1] == amount:
+                return True
+        return False
+
+    def _retry_open(self, f: dict, work_dir: Path) -> dict:
+        """실패한 경비를 리포트 목록에서 다시 열어 칸을 채우고 사진을 붙인 뒤 저장"""
+        rec, us, amount = f["rec"], f["date"], f["amount"]
+        checks = []
+        self.back_to_report()
+        if not self.open_expense_row(us, amount, prefer=f.get("prefer", "")):
+            raise RuntimeError("리포트 목록에서 그 경비를 다시 열지 못했습니다")
+        upload = None
+        if rec is not None:
+            upload = (upload_files_for(rec, self.cfg, work_dir, self.upload_tag) if rec.bundle
+                      else prepare_upload_file(rec, self.cfg, work_dir, self.upload_tag))
+        self.current_vendor = f.get("vendor", "")
+        done = self.fill_expense(rec, upload, checks)
+        stay = rec is not None and rec.category in stay_categories(self.cfg)
+        if not self.save_expense(checks, amount if stay else None):
+            checks.append("저장 못 함(Concur에서 직접 저장하기)")
+        new = dict(f["row"])
+        new["오류"], new["처리"], new["확인 필요"] = "", "다시: " + (", ".join(done) or "변경 없음"), ", ".join(checks)
+        return new
+
+
+# 인터넷이 느리거나 끊겨 생긴 것으로 보이는 실패(다른 경비를 다 넣은 뒤 한 번 더 해 봄, 사용자 요청 2026-12-03)
+RETRY_CHECK = re.compile(r"(?:^|, )오류(?:,|$)|저장 못 함|직접 붙이기|직접 올리기|올라갔는지 확인|첨부 버튼을 못 찾음|저장됐는지 확인"
+                         r"|시간 초과")
+
+
+def split_checks(text) -> list:
+    """'확인 필요' 글을 항목으로 나눔(괄호 안의 쉼표는 나누지 않음)"""
+    items, cur, depth, i, text = [], "", 0, 0, text or ""
+    while i < len(text):
+        c = text[i]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth = max(0, depth - 1)
+        if depth == 0 and text.startswith(", ", i):
+            items.append(cur)
+            cur, i = "", i + 2
+            continue
+        cur += c
+        i += 1
+    items.append(cur)
+    return [x for x in items if x]
+
+
+def retryable(row: dict) -> bool:
+    return bool(row.get("오류")) or bool(RETRY_CHECK.search(row.get("확인 필요", "") or ""))
 
 
 def save_results_csv(results: list, path: Path):
@@ -8156,8 +8283,9 @@ def run_job(mode: str, month_text, ui, base: Path, stop_flag=None):
         others = [r for r in receipts if r.use and not r.new_kind and not r.used_for]   # 카드 경비가 없는 영수증(숙박 등)
         filled = []
         if mode != "edit" and hasattr(bot, "fill_card_rows"):   # 새로 만들기 전에, 리포트에 이미 있는 카드 경비에 먼저 넣음
+            retry_rows = [f["row"] for f in getattr(bot, "failures", [])]       # 실패한 경비는 끝에 다시 해 봄
             visited = {(concur_date_to_iso(r.get("Concur 날짜", "")), concur_amount_to_int(r.get("Concur 금액", "")))
-                       for r in results if not r.get("오류")}
+                       for r in results if not r.get("오류") or any(r is x for x in retry_rows)}
             filled = bot.fill_card_rows(others, visited, work_dir, len(results) + 1)
             if filled:
                 log(f"리포트에 이미 있던 카드 경비 {len(filled)}건에 영수증·입력을 넣었습니다(새로 만들지 않음).")
@@ -8181,6 +8309,11 @@ def run_job(mode: str, month_text, ui, base: Path, stop_flag=None):
                         row["확인 필요"] = ", ".join(x for x in (row.get("확인 필요"), note) if x)
             results += made
 
+        if hasattr(bot, "retry_failures"):                 # 인터넷 문제 등으로 실패한 경비는 끝에 한 번 더(사용자 요청 2026-12-03)
+            fixed, tried = bot.retry_failures(work_dir)
+            if tried:
+                log(f"다시 해 본 경비 {tried}건 중 {fixed}건이 됐습니다."
+                    + (" 나머지는 결과 파일 '확인 필요'에 '다시 해도 안 됨'으로 남깁니다." if fixed < tried else ""))
         results_path = results_dir / f"경비처리_{tm.prefix}.csv"
         save_results_csv(results, results_path)
         matched = sum(1 for r in results if r["영수증"])
