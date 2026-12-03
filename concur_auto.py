@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-03 톨게이트 Comment Toll"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-03 JPG 사본"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -334,6 +334,8 @@ def default_settings():
         "개인_경비_가맹점": ["STRIPE", "ANTHROPIC", "CLAUDE"],
         "개인_경비_Expense_Type": "Other",
         "개인_경비_Business_Purpose": "Other",
+        "_JPG_사본_설명": "①·② 때 그 달에 쓰는 HEIC 사진을 JPG 사본으로 바꿔 '문서\\Concur 경비 자동 입력\\JPG 사본\\YYYY-MM' 폴더에 둡니다(원본 HEIC는 그대로). 인터넷이 느려 사진이 안 붙었을 때 Concur에서 이 폴더의 JPG를 골라 직접 첨부하세요(사용자 요청 2026-12-03). 만들지 않으려면 false.",
+        "JPG_사본_만들기": True,
         "_달_붙일_항목_설명": "이 자동 입력 항목(그리고 직접 만드는 마일리지·톨게이트 경비)은 Business Purpose·Comment 뒤에 그 달을 붙입니다(예: Car mileage (Nov), Toll (Nov), 사용자 요청 2026-12-03). 붙이지 않으려면 []로 바꾸세요.",
         "달_붙일_항목": ["마일리지", "톨게이트"],
         "_Comment_WO_설명": "영수증에 적은 서비스 오더 번호(WO-숫자 8자리)를 읽어 Concur Comment 맨 뒤에 넣습니다. 처음 읽을 때 못 찾으면 작은 글자를 크게 다시 읽어 봅니다. 넣지 않으려면 false로 바꾸세요.",
@@ -4310,18 +4312,68 @@ def prepare_upload_path(src: Path, cfg: dict, work_dir: Path, tag: str = "") -> 
     img = turn_image(img, turn)
     work_dir.mkdir(parents=True, exist_ok=True)
     out = work_dir / f"{stem}.jpg"
+    if save_jpeg_under(img, out, limit):
+        return out
+    raise RuntimeError(f"업로드 크기 제한 안으로 줄이지 못했습니다: {src.name}")
+
+
+def save_jpeg_under(img, out: Path, limit: float) -> bool:
+    """사진을 JPEG로 저장하되 limit(바이트)보다 작게(화질을 조금씩 낮추고, 그래도 크면 크기를 줄임) → 저장했으면 True"""
+    cv2, _ = _cv2()
     scale, quality = 1.0, 90
     for _ in range(20):
         im = img if scale == 1.0 else cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         ok, enc = cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, quality])
         if ok and len(enc) <= limit * 0.95:
             enc.tofile(str(out))
-            return out
+            return True
         if quality > 75:
             quality -= 5
         else:
             scale *= 0.85
-    raise RuntimeError(f"업로드 크기 제한 안으로 줄이지 못했습니다: {src.name}")
+    return False
+
+
+JPG_COPY_FOLDER_NAME = "JPG 사본"
+
+
+def jpg_copy_dir(base: Path, tm) -> Path:
+    return base / JPG_COPY_FOLDER_NAME / tm.prefix
+
+
+def export_jpg_copies(receipts: list, cfg: dict, out_dir: Path, log=None) -> int:
+    """그 달에 쓰는 사진(사용·함께 첨부) 중 HEIC나 옆으로 찍힌 사진을 같은 이름의 JPG 사본으로(바로 세워, 5MB 아래로).
+    인터넷이 느려 사진이 안 붙었을 때 Concur에서 직접 첨부하려 해도 HEIC는 Concur가 못 불러와서(사용자 2026-12-03).
+    원본은 그대로 두고, 이미 만든 사본(원본보다 새것)은 다시 만들지 않음. 사본 날짜는 원본 날짜로. → 새로 만든 장 수"""
+    if not cfg.get("JPG_사본_만들기", True):
+        return 0
+    limit = float(cfg.get("업로드_최대_MB", 5)) * 1024 * 1024
+    made = 0
+    for rec in receipts:
+        src = rec.original
+        if not (rec.use or rec.bundled_into) or not src.exists():
+            continue
+        turn = PHOTO_TURNS.get(str(src), 0)
+        if src.suffix.lower() not in HEIC_EXTENSIONS and not turn:
+            continue                                        # JPG·PNG는 Concur에서 바로 고를 수 있음
+        out = out_dir / f"{src.stem}.jpg"
+        try:
+            st = src.stat()
+            if out.exists() and out.stat().st_mtime >= st.st_mtime and not turn:
+                continue
+            img = imread_unicode(src)
+            if img is None:
+                continue
+            out_dir.mkdir(parents=True, exist_ok=True)
+            if save_jpeg_under(turn_image(img, turn), out, limit):
+                os.utime(out, (st.st_atime, st.st_mtime))
+                made += 1
+        except Exception as e:
+            if log:
+                log(f"   JPG 사본을 만들지 못했습니다: {src.name} ({str(e).splitlines()[0][:80]})")
+    if log and made:
+        log(f"Concur에 직접 첨부할 때 쓸 JPG 사본 {made}장을 만들었습니다: {out_dir}")
+    return made
 
 
 # ============================================================
@@ -7993,6 +8045,10 @@ def run_job(mode: str, month_text, ui, base: Path, stop_flag=None):
             log(f"병원 엑셀을 읽지 못해 지금 병원 목록으로 진행합니다: {e}")
         hospitals = load_hospitals(base / HOSPITAL_FILE_NAME)
         receipts = build_receipts(cfg, tm, hospitals, results_dir, work_dir, log, base / HOSPITAL_FILE_NAME)
+        try:                                                # 사진이 안 붙었을 때 직접 첨부할 JPG 사본(원본 HEIC는 그대로)
+            export_jpg_copies(receipts, cfg, jpg_copy_dir(base, tm), log)
+        except Exception as e:
+            log(f"   JPG 사본 만들기 건너뜀: {str(e).splitlines()[0][:80]}")
         list_path = list_csv_path(results_dir, tm)
         need = [r for r in receipts if receipt_issues(r, receipts) or r.skip_reason in ASK_NOTES]
         used = [r for r in receipts if r.use]
@@ -8037,6 +8093,10 @@ def run_job(mode: str, month_text, ui, base: Path, stop_flag=None):
                     if not ui.confirm("영수증 목록 수정", "엑셀에서 고친 뒤 저장하고 엑셀을 닫았으면 [확인]을 누르세요.\n([취소]는 중단)"):
                         raise Cancelled()
                 receipts = build_receipts(cfg, tm, hospitals, results_dir, work_dir, log, base / HOSPITAL_FILE_NAME)
+                try:                                        # 고친 뒤 새로 쓰게 된 사진도 JPG 사본으로
+                    export_jpg_copies(receipts, cfg, jpg_copy_dir(base, tm), log)
+                except Exception:
+                    pass
 
         bot = ConcurBot(cfg, log, ui, stop_flag)
         bot.hospitals = hospitals
@@ -8120,10 +8180,14 @@ def run_job(mode: str, month_text, ui, base: Path, stop_flag=None):
             log(f"어느 경비와도 맞지 않은 영수증 {len(unused)}장: {', '.join(unused)}")
         if cfg.get("결과_자동_열기", True) and not hasattr(ui, "review"):    # 창에서는 엑셀을 열지 않음
             ui.open(results_path)
+        photo_left = any(re.search(r"영수증|사진|첨부|올리", r["확인 필요"]) for r in checks)
+        jpg_dir = jpg_copy_dir(base, tm)
         ui.info("완료",
                 f"경비 {len(results)}건 중 영수증 연결 {matched}건, 확인 필요 {len(checks)}건\n"
                 + (f"맞는 경비가 없던 영수증 {len(unused)}장\n" if unused else "")
                 + check_lines(checks)
+                + (f"\n사진이 안 붙은 경비는 JPG 사본 폴더에서 골라 직접 첨부하세요:\n{jpg_dir}\n"
+                   if photo_left and jpg_dir.is_dir() else "")
                 + "\n확인 필요 경비를 Concur에서 확인한 뒤 직접 제출하세요.\n"
                 + ("Edge 창은 열어 둡니다. 확인·수정이 끝나면 Edge 창을 닫으세요(닫아야 다음 작업을 할 수 있습니다)."
                    if keep_open else "[확인]을 누르면 Edge 창이 닫힙니다."))
@@ -9228,6 +9292,8 @@ class ReceiptReview:
         self.file_label = ttk.Label(name_row, text="", style="CardMuted.TLabel")
         self.file_label.pack(side="left")
         ttk.Button(name_row, text="사진 크게 보기", style="Tool.TButton", command=self.open_photo).pack(side="right")
+        ttk.Button(name_row, text="JPG 사본 폴더", style="Tool.TButton", command=self.open_jpg_folder).pack(
+            side="right", padx=(0, px(6)))
 
         # 오른쪽: 고칠 칸
         right = ttk.Frame(outer, style="Card.TFrame", padding=(px(18), px(12)))
@@ -9382,6 +9448,20 @@ class ReceiptReview:
                 self.photo.configure(image="", text=f"사진을 열지 못했습니다.\n{str(e)[:60]}")
                 return
         self.photo.configure(image=self.images[key], text="")
+
+    def jpg_folder(self) -> Path:
+        """이 달 JPG 사본 폴더(영수증목록_YYYY-MM.csv의 달)"""
+        m = re.search(r"(\d{4}-\d{2})", self.path.stem)
+        return self.app.base / JPG_COPY_FOLDER_NAME / (m.group(1) if m else "")
+
+    def open_jpg_folder(self):
+        folder = self.jpg_folder()
+        if folder.is_dir():
+            open_path(folder)
+        else:
+            from tkinter import messagebox
+            messagebox.showinfo("JPG 사본", "아직 JPG 사본이 없습니다. ①(영수증 분석)을 돌리면 HEIC 사진의 JPG 사본을 만듭니다.",
+                                parent=self.win)
 
     def open_photo(self):
         if self.current is None:

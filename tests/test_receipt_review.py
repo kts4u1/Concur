@@ -149,6 +149,7 @@ def test_review_window(made, tmp_path):
         app.poll()
         rv = app.review_win
         assert rv.win.winfo_exists() and len(rv.tree.get_children()) == 3
+        assert rv.jpg_folder() == base / "JPG 사본" / "2026-11"                   # [JPG 사본 폴더] 단추가 여는 곳
         assert "확인 필요 1장" in rv.summary.cget("text")
         iid = next(i for i in rv.tree.get_children() if rv.rows[int(i)]["파일"] == "IMG_0002.JPG")
         rv.tree.selection_set(iid)
