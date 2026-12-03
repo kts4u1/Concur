@@ -238,7 +238,7 @@ def test_manual_mileage_expense(tmp_path):
         saved = pg.evaluate("saved")
         b.close()
     assert saved["type"] == "Car mileage" and saved["date"] == "10/31/2026"
-    assert saved["amount"].replace(",", "") == "541250" and saved["comment"] == "Car mileage for service"
+    assert saved["amount"].replace(",", "") == "541250" and saved["comment"] == "Car mileage for service (Oct)"   # 그 달을 붙임(2026-12-03)
     assert saved["uploads"] == ["IMG_5650.jpg", "IMG_5649.jpg"]                      # 신청서 → 계기판 사진
     assert rows[0]["오류"] == "" and rows[0]["확인 필요"] == ""
 

@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-02 개인 비용 가맹점"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-03 마일리지·톨게이트에 달 붙이기"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -331,6 +331,8 @@ def default_settings():
         "개인_경비_가맹점": ["STRIPE", "ANTHROPIC", "CLAUDE"],
         "개인_경비_Expense_Type": "Other",
         "개인_경비_Business_Purpose": "Other",
+        "_달_붙일_항목_설명": "이 자동 입력 항목(그리고 직접 만드는 마일리지·톨게이트 경비)은 Business Purpose·Comment 뒤에 그 달을 붙입니다(예: Car mileage (Nov), Toll (Nov), 사용자 요청 2026-12-03). 붙이지 않으려면 []로 바꾸세요.",
+        "달_붙일_항목": ["마일리지", "톨게이트"],
         "_Comment_WO_설명": "영수증에 적은 서비스 오더 번호(WO-숫자 8자리)를 읽어 Concur Comment 맨 뒤에 넣습니다. 처음 읽을 때 못 찾으면 작은 글자를 크게 다시 읽어 봅니다. 넣지 않으려면 false로 바꾸세요.",
         "Comment_WO_번호_넣기": True,
         "_병원_엑셀_설명": "병원 정보 엑셀(MR System Information 탭)을 고르면 실행할 때마다 새 병원을 병원목록.csv에 더합니다. 영문 이름은 한글을 자동으로 바꾼 것이라 확인이 필요합니다. 열을 비워 두면 병원 이름처럼 보이는 열을 자동으로 고르고, 열 제목(예: 병원명)이나 열 문자(예: C)를 적어도 됩니다.",
@@ -4215,6 +4217,21 @@ def city_to_choose(rec, current: str, default: str, fixed: str = ""):
     return want if city_name(current).lower() != city_name(want).lower() else None
 
 
+def month_tag(rec, cfg: dict) -> str:
+    """마일리지·톨게이트처럼 한 달을 모아 넣는 경비의 달 표시 '(Nov)'(그 경비 날짜의 달), 아니면 ''.
+    사용자 요청(2026-12-03): Business Purpose·Comment를 Car mileage (Nov)·Toll (Nov)처럼."""
+    if rec is None:
+        return ""
+    kinds = set(cfg.get("달_붙일_항목", ["마일리지", "톨게이트"]) or [])
+    if not kinds or not (rec.category in kinds or (rec.new_kind and rec.new_kind in kinds)):
+        return ""
+    day = rec.main_date or rec.last_use
+    try:
+        return f"({calendar.month_abbr[date.fromisoformat(day).month]})"
+    except (TypeError, ValueError):
+        return ""
+
+
 def texts_for(rec: Receipt, cfg: dict) -> dict:
     """Comment·Business Purpose 글. Comment의 hospital 자리에는 병원 영문명이 들어갑니다(못 찾으면 ' in hospital'을 뺌).
     영수증 확인 창에서 적은 글(서비스 오더 번호 등)은 Comment 맨 뒤에 붙입니다."""
@@ -4222,6 +4239,11 @@ def texts_for(rec: Receipt, cfg: dict) -> dict:
     out = {}
     for name, t in (tmpl or {}).items():
         out[name] = fill_hospital(t, rec.hospital_en, bare=(name == "Comment"))
+    tag = month_tag(rec, cfg)                       # Car mileage (Nov), Toll (Nov)
+    if tag:
+        for name in ("Business Purpose", "Comment"):
+            if out.get(name) and tag not in out[name]:
+                out[name] = f"{out[name]} {tag}"
     extra = (getattr(rec, "extra_comment", "") or "").strip() if rec else ""
     wo = (getattr(rec, "work_order", "") or "") if rec and cfg.get("Comment_WO_번호_넣기", True) else ""
     if wo and not WORK_ORDER.search(extra):          # 영수증 확인 창에서 WO 번호를 직접 적었으면 그것만

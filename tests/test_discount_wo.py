@@ -221,3 +221,23 @@ def test_no_english_ocr_is_reported(tmp_path, monkeypatch):
     rec, reads, lines, _ = _wo_build(tmp_path, monkeypatch, {True: "WO-10203040"}, has_english=False)
     assert rec.work_order == "" and "en" not in reads
     assert any("영어 글자 인식(OCR)이 이 PC에 없어" in l for l in lines)
+
+
+
+# ---------- 2026-12-03: 마일리지·톨게이트 Business Purpose·Comment에 그 달 붙이기(Car mileage (Nov), Toll (Nov)) ----------
+
+def test_month_added_to_mileage_and_toll_texts():
+    cfg = ca.default_settings()
+    mileage = ca.Receipt(original=Path("m.jpg"), ocr_file=Path("m.jpg"), category="마일리지", dates=["2026-11-30"],
+                         new_kind="마일리지")
+    assert ca.texts_for(mileage, cfg) == {"Comment": "Car mileage (Nov)", "Business Purpose": "Car mileage (Nov)"}
+    toll = ca.Receipt(original=Path("t.jpg"), ocr_file=Path("t.jpg"), category="톨게이트", dates=["2026-11-28"],
+                      new_kind="톨게이트", work_order="WO-10203040")
+    assert ca.texts_for(toll, cfg) == {"Comment": "Toll fee for service (Nov) WO-10203040", "Business Purpose": "Toll (Nov)"}
+    parking = analyze(PARKING)                                              # 주차 등 다른 항목은 그대로
+    assert "(Nov)" not in ca.texts_for(parking, cfg)["Comment"]
+    cfg["입력_문구"]["마일리지"] = {"Comment": "Car mileage (Nov)", "Business Purpose": "Car mileage (Nov)"}
+    assert ca.texts_for(mileage, cfg)["Comment"] == "Car mileage (Nov)"     # 이미 달이 있으면 두 번 붙이지 않음
+    cfg["달_붙일_항목"] = []                                                 # 끄기
+    cfg["입력_문구"]["마일리지"] = {"Comment": "Car mileage", "Business Purpose": "Car mileage"}
+    assert ca.texts_for(mileage, cfg)["Business Purpose"] == "Car mileage"

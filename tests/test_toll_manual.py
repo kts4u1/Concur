@@ -314,7 +314,7 @@ def test_manual_toll_expense(page, tmp_path):
     saved = page.evaluate("saved")
     assert saved["type"] == "Parking & Toll"                                       # 'M card parking & toll'이 아님
     assert saved["date"] == "10/22/2026" and saved["amount"].replace(",", "") == "61500"
-    assert saved["comment"] == "Toll fee for service" and saved["purpose"] == "For service"
+    assert saved["comment"] == "Toll fee for service (Oct)" and saved["purpose"] == "For service (Oct)"   # 그 달을 붙임
     assert saved["lcrt"] == "NA" and saved["receipt"] == "Receipt" and saved["city"].startswith("Gwangju")
     assert saved["uploads"] == ["IMG_5648.jpg", "IMG_5651.jpg", "IMG_5652.jpg"]    # PDF가 아니라 사진을 차례대로
     steps = page.evaluate("steps")

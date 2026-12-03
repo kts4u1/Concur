@@ -61,9 +61,10 @@ def test_add_new_category_and_change_existing_text(tmp_path):
 
     toll = analyze(cfg, "남광주 톨게이트 통행료 2,500원")
     assert toll.category == "톨게이트" and toll.is_receipt
-    assert ca.texts_for(toll, cfg) == {"Comment": "Toll fee for service", "Business Purpose": "For service"}
+    assert ca.texts_for(toll, cfg) == {"Comment": "Toll fee for service (Nov)",           # 톨게이트는 그 달을 붙임
+                                       "Business Purpose": "For service (Nov)"}
     toll.hospital_en = "Chosun University Hospital"
-    assert ca.texts_for(toll, cfg)["Comment"] == "Toll fee for service at Chosun University Hospital"
+    assert ca.texts_for(toll, cfg)["Comment"] == "Toll fee for service at Chosun University Hospital (Nov)"
 
     parking = analyze(cfg, "주차장 입차 출차 3,000원")
     parking.hospital_en = "Wonkwang University Hospital"
