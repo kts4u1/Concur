@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-03 실패하면 넘어가고 끝에 다시"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-18 다른 달에서 쓴 사진 빼기·12월 처리"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -1493,6 +1493,16 @@ def resolve_target_month(text=None, today=None) -> TargetMonth:
     return TargetMonth(today.year - 1, 12) if today.month == 1 else TargetMonth(today.year, today.month - 1)
 
 
+def default_target_month(results_dir=None, today=None) -> TargetMonth:
+    """창을 열 때 처음 고를 달: 지난달. 다만 12월에는 지난달(11월) 경비를 이미 Concur에 넣었으면(경비처리 파일이 있으면)
+    이번 달(12월) — 그해 정산을 12월 안에 끝내야 해서 12월 영수증은 12월에 넣음(2026-12-18 사용자)."""
+    today = today or date.today()
+    last = resolve_target_month(None, today)
+    if today.month == 12 and results_dir is not None and (Path(results_dir) / f"경비처리_{last.prefix}.csv").exists():
+        return TargetMonth(today.year, 12)
+    return last
+
+
 def is_unfinished_month(tm: TargetMonth, today=None) -> bool:
     """이번 달처럼 아직 끝나지 않은 달인지"""
     today = today or date.today()
@@ -2271,6 +2281,8 @@ class Receipt:
     vendor: str = ""                                # 가게 이름(상호·가맹점명) — 직접 만드는 숙박 경비의 Vendor Name
     turn: int = 0                                   # 옆으로(거꾸로) 찍힌 사진: 시계 방향으로 돌려 읽은 각도(90·180·270)
     work_order: str = ""                            # 영수증에 적힌 서비스 오더 번호(WO-12345678) → Comment 맨 뒤
+    claimed: str = ""                               # 다른 달 영수증 목록에서 이미 써서 이 달에서 뺀 사진: 그 달('2026-11')
+    month_issue: str = ""                           # 두 달 목록에서 함께 쓰는 사진(사용자가 '이미 씀'을 보고도 쓰기로 함)
 
     @property
     def main_date(self) -> str:
@@ -3538,6 +3550,8 @@ def receipt_issues(rec: Receipt, receipts: list) -> list:
         issues.append(rec.bundle_issue)
     if rec.amount_issue and "금액" not in rec.edited:
         issues.append(rec.amount_issue)
+    if rec.month_issue:
+        issues.append(rec.month_issue)
     return issues
 
 
@@ -3556,6 +3570,12 @@ NOT_RECEIPT_ASK_NOTE = "영수증 글자를 못 읽음: 필요한 사진이면 �
 UNDATED_NOTE = "날짜 못 읽음: 영수증 날짜를 적어 주세요(자동 제외)"
 OTHER_MONTH_NOTE = "다른 달 영수증({date})(자동 제외)"
 UNDATED_LATER_NOTE = "다른 달 사진({date} 촬영, 날짜 못 읽음)(자동 제외)"   # 처리할 달 다음 달보다 나중에 찍은 사진
+# 다른 달 영수증 목록에서 이미 쓴 사진(2026-12-18 사용자: '12월을 고르면 11월 영수증만 골라와서'). 11월 영수증을 12월 초에
+# 찍으면 날짜를 못 읽은(또는 잘못 읽은) 사진은 찍은 달(12월)로 들어가, 11월 목록에서 날짜를 고쳐 쓴 사진이 12월 목록에도 나왔음
+OTHER_USED_NOTE = "{month} 영수증으로 이미 씀(자동 제외)"
+BOTH_MONTHS_NOTE = "{month} 목록에서도 쓰는 사진: 같은 영수증을 두 번 넣지 않는지 확인"
+OTHER_USED_MARKS = ("영수증으로 이미 씀", "목록에서도 쓰는 사진")
+LIST_FILE_NAME = re.compile(r"영수증목록_(\d{4}-\d{2})\.csv")
 
 
 def place_in_month(rec: Receipt, tm: TargetMonth):
@@ -3590,6 +3610,42 @@ def place_in_month(rec: Receipt, tm: TargetMonth):
 
 def list_csv_path(results_dir: Path, tm: TargetMonth) -> Path:
     return results_dir / f"영수증목록_{tm.prefix}.csv"
+
+
+def used_in_other_months(results_dir: Path, tm: TargetMonth) -> dict:
+    """다른 달 영수증 목록에서 그 달 영수증으로 이미 쓴 사진 → {파일 이름: (그 달 'YYYY-MM', 촬영 시각 글자)}.
+    쓴 사진 = 사용 O이고 날짜가 그 달인 사진(영수증 글자나 사용자가 고친 날짜 — 날짜를 못 읽어 촬영 날짜로 넣은 것은 빼서
+    두 달이 서로 가져가지 않게)과, 그런 영수증에 함께 붙는 사진. 촬영 시각은 이름만 같은 다른 사진(아이폰 번호가 한 바퀴
+    돈 IMG_0001 등)을 가리는 데 씀."""
+    out = {}
+    if not results_dir.is_dir():
+        return out
+    for path in sorted(results_dir.glob("영수증목록_*.csv")):
+        m = LIST_FILE_NAME.fullmatch(path.name)
+        if not m or m.group(1) == tm.prefix:
+            continue
+        month = m.group(1)
+        try:
+            rows = read_csv_dicts(path)
+        except OSError:                                   # 엑셀에 열려 있어도 이 달 처리는 계속
+            continue
+        g = lambda row, k: str(row.get(k) or "").strip()
+        used = {g(row, "파일") for row in rows
+                if g(row, "파일") and parse_use_cell(g(row, "사용(O/X)"), False)
+                and (parse_date_cell(g(row, "날짜")) or "").startswith(month + "-")
+                and "날짜 못 읽음" not in g(row, "확인 필요")}
+        for row in rows:
+            name = g(row, "파일")
+            if name and (name in used or g(row, "붙는 영수증") in used):
+                out.setdefault(name, (month, g(row, "촬영 시각")))
+    return out
+
+
+def kept_in_both_months(rows: list) -> set:
+    """이 달 목록에서 '다른 달에서 이미 씀'을 보고도 사용 O로 둔 사진(그대로 씀)"""
+    g = lambda row, k: str(row.get(k) or "").strip()
+    return {g(row, "파일") for row in rows
+            if parse_use_cell(g(row, "사용(O/X)"), False) and any(m in g(row, "확인 필요") for m in OTHER_USED_MARKS)}
 
 
 def parse_use_cell(text: str, default: bool) -> bool:
@@ -3814,6 +3870,13 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
         except (OSError, PermissionError):
             pass
     memory = load_store_memory(memory_path)
+    claimed = used_in_other_months(results_dir, tm)        # 다른 달 목록에서 이미 쓴 사진은 이 달에 다시 넣지 않음
+    kept = set()
+    if claimed and old_list.exists():
+        try:
+            kept = kept_in_both_months(read_csv_dicts(old_list))
+        except OSError:
+            pass
     engine = []
     counts = {"보정": 0, "나아짐": 0, "크게": 0, "크게 나아짐": 0, "금액 확인": 0, "분류": 0, "분류 찾음": 0, "회전": 0, "WO": 0, "WO 찾음": 0, "WO 영어": 0}
     fixed_amounts = set()
@@ -4079,7 +4142,7 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
                 elif better.strip():
                     others.append(better)
 
-            def analyze():
+            def analyze(keep=False):
                 r = analyze_receipt(orig, ocr_file, text, cfg, hospitals, taken)
                 r.turn = turn
                 r.work_order = r.work_order or wo_found_by_english.get(orig.name, "")
@@ -4090,10 +4153,18 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
                     fixed_amounts.add(orig.name)
                 apply_store_memory(r, memory, cfg)
                 place_in_month(r, tm)
+                month, shot = claimed.get(orig.name, ("", ""))
+                if (month and (not shot or (taken and f"{taken:%Y-%m-%d %H:%M}" == shot))
+                        and stay_approval_dates(text, taken) is None):   # 숙박 승인 메일은 두 달 숙박에 함께 붙을 수 있음
+                    if keep:
+                        r.month_issue = BOTH_MONTHS_NOTE.format(month=month)
+                    else:
+                        r.claimed = month
+                        r.use, r.skip_reason = False, OTHER_USED_NOTE.format(month=month)
                 return r
 
             auto[orig.name] = analyze()
-            receipts.append(analyze())
+            receipts.append(analyze(orig.name in kept))
             if cat_reread and auto[orig.name].category:
                 counts["분류 찾음"] += 1
             if auto[orig.name].work_order and auto[orig.name].use:
@@ -4130,11 +4201,12 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
     if remembered:
         log(f"   기억해 둔 가게의 영수증 {remembered}장은 그때 고른 분류·병원·도시로 맞췄습니다.")
 
-    for group in (list(auto.values()), receipts):
+    for current, group in ((False, list(auto.values())), (True, receipts)):
+        group = [r for r in group if not r.claimed]       # 다른 달에서 이미 쓴 사진은 이 달 묶음에 넣지 않음
         toll = group_toll_bundles(group, tm, cfg.get("키워드"), cfg.get("분류_우선순위"))
         mileage = group_mileage_bundles(group, tm, cfg.get("키워드"), cfg.get("분류_우선순위"))
         stay = group_stay_bundles(group, tm, cfg)
-        if (toll or mileage or stay) and group is receipts:
+        if (toll or mileage or stay) and current:
             for s in (r for r in receipts if r.bundle_note):
                 log(f"   {s.new_kind or '숙박'}: {s.original.name} {s.bundle_note}")
         fill_same_day_cities(group)
@@ -4150,6 +4222,10 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
         for rec in receipts:
             if rec.original.name in rows:
                 apply_user_edits(rec, rows[rec.original.name], tm, cfg.get("도시_목록"), cfg.get("분류_우선순위"))
+        for rec in receipts:      # 예전 목록에서 사용 O였거나 날짜를 고쳤어도 다른 달에서 쓴 사진은 뺌('이미 씀'을 보고 O로 둔 것만 씀)
+            if rec.claimed:
+                rec.use, rec.skip_reason = False, OTHER_USED_NOTE.format(month=rec.claimed)
+                rec.edited = [e for e in rec.edited if e != "사용"]
         fill_same_day_cities(receipts)
     if hospital_csv is not None:
         try:
@@ -4175,8 +4251,14 @@ def build_receipts(cfg: dict, tm: TargetMonth, hospitals: list, results_dir: Pat
     if excluded:
         other = sum(1 for r in excluded if r.skip_reason.startswith("다른 달"))
         undated = sum(1 for r in excluded if r.skip_reason in ASK_NOTES)
+        used_other = sum(1 for r in excluded if r.claimed)
         log(f"   목록 맨 아래로 뺀 사진 {len(excluded)}장: 날짜·글자 못 읽음(확인 필요) {undated}장 / 다른 달 영수증 {other}장 / "
-            f"영수증 아님 {len(excluded) - other - undated}장")
+            + (f"다른 달 목록에서 이미 쓴 사진 {used_other}장 / " if used_other else "")
+            + f"영수증 아님 {len(excluded) - other - undated - used_other}장")
+        if used_other:
+            months = sorted({r.claimed for r in excluded if r.claimed})
+            log(f"   {', '.join(months)} 영수증 목록에서 이미 쓴 사진은 이 달에 다시 넣지 않습니다(지난달 영수증을 이번 달에 찍은 것 등). "
+                "이 달에도 써야 하면 영수증 확인 창에서 '사용'을 체크하세요.")
         if undated:
             log("   날짜를 못 읽은 영수증은 영수증 목록에 날짜를 적어 주면 다음 실행부터 씁니다.")
     return receipts
@@ -8101,7 +8183,7 @@ class ConsoleUI:
 def unfinished_month_note(tm: TargetMonth) -> str:
     return (f"{tm.prefix}: 아직 끝나지 않은 달입니다. "
             f"Concur에 아직 들어오지 않은 경비와 앞으로 받을 영수증은 빠집니다. "
-            f"달이 끝난 뒤 남은 경비를 Concur에서 리포트에 추가하고 ③으로 이어서 넣으면 됩니다.")
+            f"나중에 들어온 경비와 영수증은 ②를 다시 눌러 '이어서 넣기'를 고르면 같은 리포트에 넣습니다.")
 
 
 def check_lines(checks: list, limit: int = 8) -> str:
@@ -8679,13 +8761,16 @@ class GuiApp:
 
         field_label("처리할 달")
         months = recent_months(include_current=True)                     # 맨 위가 이번 달
-        self.month = tk.StringVar(value=resolve_target_month(None).prefix)  # 처음 선택은 지난달
+        first = default_target_month(self.base / "결과")
+        self.month = tk.StringVar(value=first.prefix)                     # 처음 선택은 지난달(12월에는 지난달을 넣었으면 이번 달)
         mf = ttk.Frame(f, style="Pane.TFrame")
         mf.grid(row=r, column=1, columnspan=2, sticky="w")
         self.month_box = ttk.Combobox(mf, textvariable=self.month, values=months, width=10, state="readonly")
         self.month_box.pack(side="left")
         self.month_box.bind("<<ComboboxSelected>>", lambda e: self.on_month_changed())
-        ttk.Label(mf, text="처음에는 지난달 · 맨 위는 이번 달", style="CardMuted.TLabel").pack(side="left", padx=(px(10), 0))
+        hint = ("12월은 그해 정산 때문에 이번 달을 골라 둠" if is_unfinished_month(first)
+                else "처음에는 지난달 · 맨 위는 이번 달")
+        ttk.Label(mf, text=hint, style="CardMuted.TLabel").pack(side="left", padx=(px(10), 0))
         r += 1
         field_label("영수증 폴더")
         self.folder_summary = ttk.Label(f, text="", style="Value.TLabel")
@@ -10277,8 +10362,8 @@ def main():
         if not mode:
             return
         if not args.month and mode != "inspect":
-            last, this = resolve_target_month(None).prefix, recent_months(1, include_current=True)[0]
-            args.month = input(f"처리할 달 (Enter={last} 지난달, 이번 달은 {this}): ").strip() or None
+            first, this = default_target_month(base / "결과").prefix, recent_months(1, include_current=True)[0]
+            args.month = input(f"처리할 달 (Enter={first}, 이번 달은 {this}): ").strip() or first
     for note in notes:
         print(note)
     run_job(mode, args.month, ConsoleUI(), base)
