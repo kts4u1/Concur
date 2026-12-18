@@ -500,3 +500,85 @@ def test_toll_statement_keeps_default_city():
     rec.use = True
     ca.fill_same_day_cities([rec, other])
     assert rec.city == ""                                   # 같은 날 다른 영수증의 도시도 쓰지 않음
+
+
+# ---------- 12월 계기판 사진: 끝 사진이 처리하는 날 (2026-12-18 사용자 사진: 2026.12.01 / 2026.12.18) ----------
+# 12월은 그해 안에 정산해서 계기판 사진 두 장이 '12월 1일·다음 달 1일'이 아니라 '12월 1일·처리하는 날'이라 예전에는
+# 계기판 사진으로 못 보고(영수증 글자를 못 읽음 ⚠) Car mileage에 붙이지 않았음. (글자는 지어낸 값)
+DEC_ODO = ("2026.12.01\n현 주행 정보\n거리 10.2 km\n시간 0:20 h:m\n0 km/h 411km 0.6 x1000rpm 60001km\n"
+           "2026.12.18\n현 주행 정보\n거리 0.6 km\n0 km/h 644km 1.3 x1000rpm 61802km")
+DEC_FORM = ("Car Record Entry [차량 유지비 보조금 신청서]\n2026-12-01 Tue service 250 108,250\n"
+            "2026-12-18 Fri service 20 8,660\nTotal Driven Distance (km) 270\nTotal Km Amount (Won) 116,910")
+
+
+def december_pair(tmp_path, monkeypatch, odo=DEC_ODO):
+    import os
+    src = tmp_path / "src"
+    src.mkdir()
+    texts = {"IMG_5775.JPG": DEC_FORM, "IMG_5776.JPG": odo}
+    for name in texts:
+        p = src / name
+        p.write_bytes(b"\xff\xd8\xff\xd9" + name.encode())
+        t = datetime(2026, 12, 18, 10, 0).timestamp()
+        os.utime(p, (t, t))
+
+    class FakeOcr:
+        def __init__(self, work_dir):
+            pass
+
+        def read(self, path):
+            return texts[Path(path).name]
+
+        def read_zoomed(self, path):
+            return ""
+
+    monkeypatch.setattr(ca, "WindowsOcr", FakeOcr)
+    cfg = ca.default_settings()
+    cfg.update({"영수증_원본_폴더": str(src), "영수증_보정_사용": False})
+    results = tmp_path / "결과"
+    results.mkdir()
+    recs = ca.build_receipts(cfg, ca.TargetMonth(2026, 12), [], results, tmp_path / "w", lambda s: None)
+    return {r.original.name: r for r in recs}
+
+
+def test_december_dashboard_until_today_goes_with_form(tmp_path, monkeypatch):
+    got = december_pair(tmp_path, monkeypatch)
+    form, dash = got["IMG_5775.JPG"], got["IMG_5776.JPG"]
+    assert form.use and form.new_kind == "마일리지" and [p.name for p in form.bundle] == ["IMG_5776.JPG"]
+    assert form.bundle_issue == "" and form.total == 116910
+    assert dash.bundled_into == "IMG_5775.JPG" and not dash.use and dash.category == "마일리지"
+    assert dash.main_date == "2026-12-01"                                          # 위쪽 날짜
+    assert ca.review_status({"사용(O/X)": "X", "[자동] 사용": "X", "확인 필요": dash.skip_reason,
+                             "붙는 영수증": dash.bundled_into}) == "✓"
+
+
+def test_december_dashboard_dates_only(tmp_path, monkeypatch):
+    """계기판 글자(km)를 못 읽어도 날짜 두 개(1일·그 달 뒤 날짜)만 있고 금액·분류가 없으면 계기판 사진"""
+    got = december_pair(tmp_path, monkeypatch, odo="2026.12.01\n0 0.6\n2026.12.18\n0 1.3")
+    assert [p.name for p in got["IMG_5775.JPG"].bundle] == ["IMG_5776.JPG"]
+
+
+def test_mid_month_dashboard_belongs_to_its_month():
+    rec = analyze(DEC_ODO, taken=datetime(2026, 12, 18, 10, 0))
+    assert ca.dashboard_month(rec) == "2026-12"
+    ca.place_dashboards([rec], ca.TargetMonth(2026, 11))
+    assert not rec.use and rec.skip_reason == ca.OTHER_MONTH_NOTE.format(date="2026-12-01")
+
+
+def test_two_date_receipts_are_not_dashboards():
+    taken = datetime(2026, 12, 18, 10, 0)
+    parking = analyze("주차 정기권\n주차요금\n사용시작: 2026-12-01\n사용종료: 2026-12-31", taken=taken)
+    assert parking.category == "주차" and ca.dashboard_month(parking) == ""            # 분류가 있고 계기판 글자 없음
+    paid = analyze("2026.12.01 ~ 2026.12.18 합계 12,000원", taken=taken)
+    assert paid.total == 12000 and ca.dashboard_month(paid) == ""                     # 금액이 있음
+    form = analyze(DEC_FORM, taken=taken)
+    assert ca.dashboard_month(form) == ""                                            # 신청서 자체는 아님
+    three = analyze("2026.12.01 2026.12.10 2026.12.18 km", taken=taken)
+    assert ca.dashboard_month(three) == ""                                           # 날짜가 세 개
+
+
+def test_photo_stem_ignores_run_tag():
+    assert ca.photo_stem("IMG_5650_12181030_업로드용.jpg") == "IMG_5650"
+    assert ca.photo_stem("IMG_5650_업로드용.jpg") == "IMG_5650" == ca.photo_stem("IMG_5650.jpg")
+    assert ca.photo_stem("20261103_123456_업로드용.jpg") == "20261103_123456"          # 갤럭시 이름은 그대로
+    assert ca.receipt_stem("IMG_5650_12181030_업로드용.jpg") == "IMG_5650_12181030"    # 보관함 카드 비교는 그대로

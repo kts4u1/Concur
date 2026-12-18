@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-18 12월 사진 못 찾을 때 안내"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-18 12월 계기판 사진"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -3287,15 +3287,32 @@ def mileage_form_info(text: str):
             "km": last(r"drivendistance(?:\(km\))?[:：]?(\d[\d,]*)")}
 
 
+DASHBOARD_WORDS = ("km", "rpm", "주행", "연비")
+
+
+def _dashboard_like(rec) -> bool:
+    """날짜 두 개만 있는 사진이 계기판 사진처럼 보이는지: 금액·승인일시가 없고, 신청서·하이패스 사용내역이 아니고,
+    분류가 없거나 계기판 글자(km·rpm·주행·연비)가 있음(주차 정기권 사용시작·사용종료 같은 영수증과 헷갈리지 않게)"""
+    if rec.pay_dates or rec.total or mileage_form_info(rec.ocr_text) or toll_statement_info(rec.ocr_text):
+        return False
+    t = compact(rec.ocr_text).lower()
+    return not rec.category or any(w in t for w in DASHBOARD_WORDS)
+
+
 def dashboard_month(rec) -> str:
     """계기판 사진(그 달 1일·다음 달 1일 사진 두 장을 인쇄, 날짜 글자 2026.10.01 / 2026.11.01)이면 그 달 'YYYY-MM'.
-    위쪽(이른) 날짜가 그 달(사용자 2026-11-17: "윗쪽의 날짜를 인식해서 그 달로", 10월 01일 → 10월)."""
+    위쪽(이른) 날짜가 그 달(사용자 2026-11-17: "윗쪽의 날짜를 인식해서 그 달로", 10월 01일 → 10월).
+    12월은 그해 안에 정산해서 끝 사진이 다음 달 1일이 아니라 처리하는 날(2026.12.01 / 2026.12.18)이라 그 달 1일과
+    같은 달 뒤 날짜 둘만 있는 사진도 계기판 사진으로 봄(2026-12-18 사용자 사진: 인식도 첨부도 못 했음)."""
     days = sorted(d for d in set(rec.ocr_dates) if d.endswith("-01"))
     for d in days:
         y, m = int(d[:4]), int(d[5:7])
         nxt = f"{y + 1}-01-01" if m == 12 else f"{y}-{m + 1:02d}-01"
         if nxt in days:
             return d[:7]
+    dates = sorted(set(rec.ocr_dates))
+    if len(dates) == 2 and dates[0].endswith("-01") and dates[1][:7] == dates[0][:7] and _dashboard_like(rec):
+        return dates[0][:7]
     return ""
 
 
@@ -3308,12 +3325,13 @@ def mileage_category(keywords=None, priority=None) -> str:
     return next((c for c in cats if any(compact(w).lower() in hints for w in (keywords or {}).get(c, []))), "")
 
 
-def place_dashboards(receipts: list, tm, keywords=None, priority=None):
-    """계기판 사진의 날짜를 위쪽 날짜(그 달 1일)로, 다른 달 계기판 사진은 이 달에서 뺍니다(✕).
+def place_dashboards(receipts: list, tm, keywords=None, priority=None) -> dict:
+    """계기판 사진의 날짜를 위쪽 날짜(그 달 1일)로, 다른 달 계기판 사진은 이 달에서 뺍니다(✕). → {id(사진): 계기판 달 또는 ''}
     9월을 처리할 때 10월 계기판 사진이 9월 신청서에 붙어 ✓로 보였음(2026-11-17). 분류는 마일리지로 보여 줌(사용자 요청)."""
     cat = mileage_category(keywords, priority)
+    months = {id(r): dashboard_month(r) for r in receipts}   # 분류를 마일리지로 바꾸기 전에 봄(→ 계기판 사진의 달)
     for r in receipts:
-        month = dashboard_month(r)
+        month = months[id(r)]
         if not month:
             continue
         if not r.category and cat:
@@ -3324,12 +3342,14 @@ def place_dashboards(receipts: list, tm, keywords=None, priority=None):
         r.dates = [first] + [d for d in r.dates if d != first]
         if month != tm.prefix:
             r.use, r.skip_reason = False, OTHER_MONTH_NOTE.format(date=first)
+    return months
 
 
 def group_mileage_bundles(receipts: list, tm, keywords=None, priority=None) -> int:
     """이 달 마일리지 신청서마다 계기판 사진을 묶습니다. 계기판 사진 = 이 달 1일과 다음 달 1일 날짜가 함께 찍힌 사진
-    (2026.10.01 / 2026.11.01), 날짜를 못 읽었으면 'km' 글자가 있고 신청서와 사흘 안에 찍은 사진. → 묶은 신청서 수"""
-    place_dashboards(receipts, tm, keywords, priority)
+    (2026.10.01 / 2026.11.01, 12월은 2026.12.01 / 2026.12.18처럼 처리하는 날, `dashboard_month`), 날짜를 못 읽었으면
+    'km' 글자가 있고 신청서와 사흘 안에 찍은 사진. → 묶은 신청서 수"""
+    months = place_dashboards(receipts, tm, keywords, priority)
     prefix = tm.prefix + "-"
     forms = [(r, i) for r, i in ((r, mileage_form_info(r.ocr_text)) for r in receipts)
              if i and any(d.startswith(prefix) for d in (r.ocr_dates or r.dates[:1]))]
@@ -3342,7 +3362,7 @@ def group_mileage_bundles(receipts: list, tm, keywords=None, priority=None) -> i
     for r in receipts:
         if id(r) in form_ids or r.bundled_into or r.new_kind or r.pay_dates:
             continue
-        strong = first in r.ocr_dates and nxt in r.ocr_dates
+        strong = months.get(id(r)) == tm.prefix
         # 날짜를 못 읽은 사진만(다른 달 계기판 사진이 같은 날 찍혔다고 붙지 않게)
         weak = (not r.ocr_dates and "km" in compact(r.ocr_text).lower() and not r.category
                 and any(gap(r, f) <= 3 * 86400 for f, _ in forms))
@@ -3365,7 +3385,8 @@ def group_mileage_bundles(receipts: list, tm, keywords=None, priority=None) -> i
             r.use, r.skip_reason = False, f"마일리지 신청서({f.original.name})에 함께 첨부"
             r.category = r.category or f.category
         f.bundle_issue = "" if members else (f"함께 올릴 계기판(주행거리) 사진을 못 찾음 — 날짜 {first[5:7]}월 01일·"
-                                             f"{nxt[5:7]}월 01일이 찍힌 사진이 있으면 영수증 폴더에 넣어 주세요")
+                                             f"{nxt[5:7]}월 01일(12월은 처리하는 날)이 찍힌 사진이 있으면 "
+                                             f"영수증 폴더에 넣어 주세요")
         f.bundle_note = ("마일리지 신청서" + (f" {info['km']:,}km" if info["km"] else "") + f" {total:,}원, "
                          + (f"계기판 사진 {len(members)}장 함께 첨부" if members else "계기판 사진을 못 찾음"))
     return len(forms)
@@ -4392,6 +4413,13 @@ def prepare_upload_file(rec: Receipt, cfg: dict, work_dir: Path, tag: str = "") 
 def receipt_stem(name: str) -> str:
     """'IMG_5648_업로드용.jpg' → 'IMG_5648': Concur 보관함 카드의 이름과 비교할 원래 사진 이름"""
     return re.sub(r"_업로드용$", "", Path(str(name)).stem)
+
+
+def photo_stem(name: str) -> str:
+    """실행 글자까지 뗀 원래 사진 이름('IMG_5650_12181030_업로드용.jpg' → 'IMG_5650'). 경비에 이미 붙은 사진과 비교할 때
+    씀: 지난 실행에서 붙인 사진은 실행 글자가 달라도 같은 사진(보관함 카드는 지난 실행 묶음과 헷갈려서 receipt_stem)."""
+    return re.sub(r"_\d{8}_업로드용$", "", Path(str(name)).stem) if re.search(r"_\d{8}_업로드용$", Path(str(name)).stem) \
+        else receipt_stem(name)
 
 
 def prepare_upload_path(src: Path, cfg: dict, work_dir: Path, tag: str = "") -> Path:
@@ -7219,8 +7247,9 @@ class ConcurBot:
                 state = page.evaluate(JS_ATTACHED_STATE)
             except Exception:
                 state = {"names": [], "pdf": True}
-            shown = {receipt_stem(n).lower() for n in state.get("names", [])}
-            have = [f.name for f in files if receipt_stem(f.name).lower() in shown]
+            # 실행 글자가 달라도 같은 사진(지난 실행에서 신청서만 붙은 Car mileage에 ②를 다시 돌려 계기판 사진을 이어 붙임)
+            shown = {photo_stem(n).lower() for n in state.get("names", [])}
+            have = [f.name for f in files if photo_stem(f.name).lower() in shown]
             if have and not state.get("pdf") and len(have) < len(files):
                 self.log(f"   {', '.join(have)}만 붙어 있어 나머지를 [Add]로 붙입니다.")   # 한 장만 붙고 멈췄던 경비
                 done.append(f"이미 첨부됨({', '.join(have)})")

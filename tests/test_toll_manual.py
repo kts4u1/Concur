@@ -929,3 +929,21 @@ def test_slow_loading_cards_are_waited_for(browser, tmp_path):
     assert not [s for s in steps if s.startswith("library")]                       # 다시 안 올림
     assert pg.evaluate("uploads") == ["IMG_5648.jpg", "IMG_5651.jpg", "IMG_5652.jpg"]
     assert ok and checks == []
+
+
+def test_resume_when_first_receipt_attached_by_earlier_run(browser, tmp_path):
+    """지난 실행(실행 글자가 다름)에서 신청서만 붙은 Car mileage에 ②를 다시 돌리면 나머지(계기판 사진)만 이어 붙임
+    (2026-12-18: 12월 계기판 사진을 못 알아봐 신청서만 붙었음). 예전에는 이름이 달라 '이미 첨부됨(건너뜀)'"""
+    pytest.importorskip("cv2")
+    pg = open_report(browser)
+    bot = make_bot(pg, tmp_path)
+    bot.back_to_report()
+    bot.open_manual_expense("Parking & Toll")
+    pg.evaluate("current = 'IMG_5648_12180930_업로드용.jpg'; attachDlg()")          # 지난 실행에서 붙은 첫 사진
+    files = []
+    for f in photos(tmp_path)[:2]:
+        files.append(f.rename(tmp_path / f"{f.stem}_12181400_업로드용.jpg"))
+    done, checks = [], []
+    bot.attach_receipt(files, done, checks, pick=True)
+    assert pg.evaluate("uploads") == ["IMG_5648_12180930_업로드용.jpg", "IMG_5651_12181400_업로드용.jpg"]
+    assert done[0] == "이미 첨부됨(IMG_5648_12181400_업로드용.jpg)" and checks == []
