@@ -176,3 +176,79 @@ def test_default_month_in_december(tmp_path):
     (tmp_path / "경비처리_2026-10.csv").write_text("x", encoding="utf-8")
     assert ca.default_target_month(tmp_path, date(2026, 11, 12)).prefix == "2026-10"     # 12월이 아니면 늘 지난달
     assert ca.default_target_month(tmp_path, date(2027, 1, 5)).prefix == "2026-12"
+
+
+def test_folder_log_shows_counts_and_newest(tmp_path):
+    """폴더마다 찾은 사진 수와 가장 최근에 받은 사진을 실행 기록에(2026-12-18: 12월 사진을 못 찾음)"""
+    import os
+    from datetime import datetime
+    src = tmp_path / "Concur_Expense"
+    (src / "sub").mkdir(parents=True)
+    for rel, when in [("IMG_5600.HEIC", datetime(2026, 11, 5, 9)), ("IMG_5721.HEIC", datetime(2026, 12, 2, 9)),
+                      ("sub/IMG_5741.JPG", datetime(2026, 12, 15, 9))]:
+        p = src / rel
+        p.write_bytes(b"x")
+        os.utime(p, (when.timestamp(), when.timestamp()))
+    cfg = ca.default_settings()
+    cfg["영수증_원본_폴더"] = str(src)
+    lines = []
+    found = ca.list_originals(cfg, DEC, {}, lines.append, early_days=20)
+    assert [p.name for p, _ in found] == ["IMG_5721.HEIC", "IMG_5741.JPG"]
+    assert any(f"영수증 폴더 {src}: 사진 파일 3장, 그중 2026-12-01부터 찍은 사진 2장" in l for l in lines)
+    assert any("가장 최근에 받은 사진: IMG_5741.JPG(2026-12-15 09:00), IMG_5721.HEIC(2026-12-02 09:00)" in l for l in lines)
+    assert ca.list_originals(cfg, DEC, {}) == found                 # 기록 없이도 그대로
+
+
+def test_no_receipt_hint():
+    from datetime import datetime
+    old = ca.Receipt(original=Path("IMG_5723.HEIC"), ocr_file=Path("IMG_5723.HEIC"), taken=datetime(2026, 12, 3, 10, 5))
+    text = ca.no_receipt_hint(DEC, [old])
+    assert text.startswith("2026-12 영수증으로 쓸 사진을 찾지 못했습니다.")
+    assert "2026-12-01부터 찍은 사진은 1장이고, 모두 다른 달 영수증이거나" in text
+    assert "IMG_5723.HEIC (2026-12-03 10:05)" in text and "iCloud" in text
+    assert "찍은 사진은 0장입니다." in ca.no_receipt_hint(DEC, [])
+
+
+def test_run_job_tells_when_month_has_no_receipt(tmp_path, monkeypatch):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "2026-12-02_090000.jpg").write_bytes(b"x")              # 11월 영수증을 12월에 찍은 사진만 있음
+
+    class FakeOcr:
+        def __init__(self, work_dir):
+            pass
+
+        def read(self, path):
+            return "2026.11.28 합계 2,000"
+
+        def read_zoomed(self, path):
+            return ""
+
+    monkeypatch.setattr(ca, "WindowsOcr", FakeOcr)
+    base = tmp_path / "app"
+    base.mkdir()
+    ca.save_settings(base / ca.SETTINGS_FILE_NAME, {"영수증_원본_폴더": str(src), "결과_자동_열기": False,
+                                                    "영수증_보정_사용": False})
+
+    class UI:
+        def __init__(self):
+            self.lines, self.events = [], []
+
+        def log(self, line):
+            self.lines.append(line)
+
+        def info(self, title, msg):
+            self.events.append(("info", title, msg))
+
+        def review(self, path, wait=False):
+            self.events.append(("review", Path(path).name, ""))
+
+        def open(self, path):
+            pass
+
+    ui = UI()
+    ca.run_job("ocr", "2026-12", ui, base)
+    assert [e[:2] for e in ui.events] == [("info", "이 달 영수증 없음"), ("review", "영수증목록_2026-12.csv")]
+    assert "2026-12-02_090000.jpg (2026-12-02 09:00)" in ui.events[0][2]
+    assert any("2026-12 영수증으로 쓸 사진을 찾지 못했습니다." in l for l in ui.lines)
+    assert any("사진 파일 1장, 그중 2026-12-01부터 찍은 사진 1장" in l for l in ui.lines)

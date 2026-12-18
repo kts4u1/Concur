@@ -48,7 +48,7 @@ if sys.stderr is None:
 # 기본 설정
 # ============================================================
 
-APP_VERSION = "2026-12-18 다른 달에서 쓴 사진 빼기·12월 처리"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
+APP_VERSION = "2026-12-18 12월 사진 못 찾을 때 안내"     # 고칠 때마다 바꿉니다. ①·② 실행 기록 첫 줄에 나옵니다.
 SETTINGS_FILE_NAME = "concur_settings.json"
 HOSPITAL_FILE_NAME = "병원목록.csv"
 CATEGORY_FILE_NAME = "자동입력표.csv"
@@ -1735,12 +1735,16 @@ def list_originals(cfg: dict, tm: TargetMonth, cache=None, log=None, early_days:
     start = photo_start(tm) - timedelta(days=early_days)     # early_days: 숙박 승인 메일을 찾을 그 전 날수
     too_old = start - timedelta(days=2)
     found, seen, names, same_name, dup = [], set(), set(), set(), 0
+    newest = []                                               # 실행 기록용: 가장 최근에 받은(바뀐) 사진
     for folder in existing:
+        files = in_month = 0
         for p in iter_photo_files(folder):
             try:
                 st = p.stat()
             except OSError:
                 continue
+            files += 1
+            newest = sorted(newest + [(st.st_mtime, p)], key=lambda x: x[0], reverse=True)[:3]
             # 파일 수정 시각은 촬영 시각과 같거나 늦으므로, 처리할 달보다 앞이면 열어 볼 필요가 없음
             if not file_name_datetime(p.name) and datetime.fromtimestamp(st.st_mtime) < too_old:
                 continue
@@ -1755,11 +1759,32 @@ def list_originals(cfg: dict, tm: TargetMonth, cache=None, log=None, early_days:
             taken = photo_taken_at(p, st, cache)
             if taken >= start:
                 found.append((p, taken))
+                in_month += taken >= photo_start(tm)
+        log(f"   영수증 폴더 {folder}: 사진 파일 {files}장, 그중 {photo_start(tm):%Y-%m-%d}부터 찍은 사진 {in_month}장")
+    if newest:      # 휴대폰으로 찍은 사진이 PC에 내려왔는지 실행 기록으로 확인(2026-12-18: 12월 사진을 못 찾음)
+        log("   가장 최근에 받은 사진: " + ", ".join(
+            f"{p.name}({datetime.fromtimestamp(t):%Y-%m-%d %H:%M})" for t, p in newest))
     if dup:
         log(f"   여러 폴더에 같은 사진이 있어 한 번만 씁니다: {dup}장")
     for name in sorted(same_name):
         log(f"   이름이 같은 다른 사진이 있습니다: {name} (영수증 목록에서 헷갈릴 수 있으니 한쪽 이름을 바꾸세요)")
     return sorted(found, key=lambda x: (x[1], x[0].name.lower(), str(x[0]).lower()))
+
+
+def no_receipt_hint(tm: TargetMonth, receipts: list) -> str:
+    """이 달에 쓸 영수증이 하나도 없을 때 안내(2026-12-18 사용자: 'concur 폴더에 12월 영수증 사진이 있는데도 못 불러온다')"""
+    start = photo_start(tm)
+    mine = sorted((r for r in receipts if r.taken and r.taken >= start), key=lambda r: r.taken)
+    lines = [f"{tm.prefix} 영수증으로 쓸 사진을 찾지 못했습니다.",
+             f"영수증 폴더에서 {start:%Y-%m-%d}부터 찍은 사진은 {len(mine)}장"
+             + ("이고, 모두 다른 달 영수증이거나 다른 달에 이미 쓴 사진입니다." if mine else "입니다.")]
+    if mine:
+        lines.append(f"그중 가장 최근에 찍은 사진: {mine[-1].original.name} ({mine[-1].taken:%Y-%m-%d %H:%M})")
+    lines += ["", "휴대폰으로 찍은 영수증 사진이 이 PC의 영수증 폴더에 내려왔는지 탐색기에서 확인하세요.",
+              "· iCloud: PC의 iCloud 앱이 켜져 있고 동기화가 끝나야 내려옵니다.",
+              "· 다른 폴더에 있으면 [영수증 불러오기] 탭에서 그 폴더를 넣거나 [사진 가져오기…]로 가져오세요.",
+              "실행 기록에 폴더마다 찾은 사진 수와 가장 최근에 받은 사진이 나옵니다."]
+    return "\n".join(lines)
 
 
 def count_photos_per_folder(cfg: dict, tm: TargetMonth, cache=None) -> list:
@@ -8276,22 +8301,30 @@ def run_job(mode: str, month_text, ui, base: Path, stop_flag=None):
         log(f"{tm.prefix} 영수증 {len(used)}장 분석 완료(목록 맨 아래로 뺀 사진 {len(skipped)}장), "
             f"확인 필요 {len(need)}장 → {list_path.name}")
 
+        hint = "" if used else no_receipt_hint(tm, receipts)
+        if hint:
+            for line in hint.splitlines():
+                if line.strip():
+                    log("   " + line)
         if mode == "ocr":
             if receipts and hasattr(ui, "review"):
+                if hint:
+                    ui.info("이 달 영수증 없음", hint)
                 ui.review(list_path)
                 log("영수증 확인 창에서 사용 여부·날짜·금액·분류·병원·도시를 고르거나 고친 뒤 [저장]하세요. 다음 실행부터 고친 내용을 씁니다.")
                 return
             if receipts and cfg.get("결과_자동_열기", True):
                 ui.open(list_path)
             ui.info("영수증 분석 완료",
-                    f"영수증 {len(used)}장 중 확인 필요 {len(need)}장입니다.\n"
+                    (hint + "\n\n" if hint else "")
+                    + f"영수증 {len(used)}장 중 확인 필요 {len(need)}장입니다.\n"
                     + (f"이 달 영수증이 아니라서 뺀 사진 {len(skipped)}장(날짜 못 읽음·다른 달·영수증 아님)은 목록 맨 아래에 있습니다.\n"
                        if skipped else "")
                     + "\n"
                     + "영수증 목록 파일에서 날짜·금액·분류·병원을 고치거나 '사용'을 O/X로 바꿀 수 있습니다.\n"
                     "저장하면 다음 실행 때 고친 내용이 그대로 쓰입니다.")
             return
-        if not used and not ui.confirm("영수증 없음", f"{tm.prefix} 영수증이 없습니다. 영수증 없이 경비만 처리할까요?"):
+        if not used and not ui.confirm("영수증 없음", f"{hint}\n\n영수증 없이 경비만 처리할까요?"):
             raise Cancelled()
 
         if need and cfg.get("입력_전_확인", True):
